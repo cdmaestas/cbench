@@ -24,11 +24,14 @@ jobs:
     uses: ./.github/workflows/package-build.yml
 
   # -------------------------------------------------------------------------
-  # Sign all RPMs with the project GPG key (release builds only).
-  # Mirrors the signing pattern used in Scale-GUInstall.
+  # Sign every RPM and DEB with the project GPG key (release builds only).
+  # The work is in packaging/sign-packages.sh, which also verifies each package
+  # and fails on any package that is unsigned or signed by the wrong key.
+  # RPMs: rpmsign. DEBs: debsigs origin signature, checked with debsig-verify
+  # (the model is CAP's release workflow).
   # -------------------------------------------------------------------------
-  sign-rpm:
-    name: Sign RPMs
+  sign:
+    name: Sign packages
     runs-on: ubuntu-latest
     needs: build
     if: github.event_name == 'release'
@@ -36,92 +39,77 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install rpmsign
-        run: sudo apt-get install -y --no-install-recommends rpm
+      - name: Install signing tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends rpm gnupg debsigs debsig-verify
 
-      - name: Download fpm RPM
+      # One subdirectory per artifact (cbench-fpm-rpm/, cbench-native-deb/, ...)
+      # so same-named files from different builds cannot overwrite each other.
+      - name: Download built packages
         uses: actions/download-artifact@v4
         with:
-          name: cbench-fpm-rpm
+          pattern: cbench-{fpm,native}-*
           path: dist/
 
-      - name: Download native RPM
-        uses: actions/download-artifact@v4
-        with:
-          name: cbench-native-rpm
-          path: dist/
-
-      - name: Import GPG signing key
-        run: |
-          echo "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
-          KEY_ID=$(gpg --list-secret-keys --keyid-format LONG 2>/dev/null \
-            | grep "^sec" | head -1 | awk '{print $2}' | cut -d'/' -f2)
-          echo "GPG_KEY_ID=$KEY_ID" >> "$GITHUB_ENV"
-          mkdir -p ~/.gnupg
-          echo "allow-loopback-pinentry" >> ~/.gnupg/gpg-agent.conf
-          gpgconf --kill gpg-agent
-          printf '%%_gpg_name %s\n%%__gpg /usr/bin/gpg\n%%__gpg_sign_cmd %%{__gpg} --batch --no-verbose --no-armor --no-secmem-warning -u "%%{_gpg_name}" -sbo %%{__signature_filename} --digest-algo sha256 %%{__plaintext_filename}\n' \
-            "$KEY_ID" > ~/.rpmmacros
-
-      - name: Sign RPMs
-        run: |
-          for rpm in dist/*.rpm; do
-            rpmsign --addsign "$rpm"
-            echo "Signed: $rpm"
-          done
-
-      - name: Verify RPM signatures
-        run: |
-          rpm --import cbench/python/packaging/RPM-GPG-KEY-cbench
-          for rpm in dist/*.rpm; do
-            rpm --checksig "$rpm" && echo "OK: $rpm"
-          done
+      - name: Sign and verify RPMs and DEBs
+        env:
+          # via env, never spliced into the script text
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: bash cbench/python/packaging/sign-packages.sh dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cbench-signed-rpms
+          name: cbench-signed-packages
           path: dist/
           if-no-files-found: error
 
   # -------------------------------------------------------------------------
   # Attach all packages to the release; detect pre-release; clean up old ones.
+  # Deleting an old release leaves its git tag in place (no --cleanup-tag).
   # -------------------------------------------------------------------------
   attach-to-release:
     name: Attach packages to release
     runs-on: ubuntu-latest
     if: github.event_name == 'release'
-    needs: [sign-rpm, build]
+    needs: [sign, build]
     permissions:
       contents: write
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download signed RPMs
+      - name: Download signed packages
         uses: actions/download-artifact@v4
         with:
-          name: cbench-signed-rpms
+          name: cbench-signed-packages
           path: dist/
 
-      - name: Download fpm DEB
-        uses: actions/download-artifact@v4
-        with:
-          name: cbench-fpm-deb
-          path: dist/
-
-      - name: Download native DEB
-        uses: actions/download-artifact@v4
-        with:
-          name: cbench-native-deb
-          path: dist/
-
-      - name: Copy GPG public key into dist/
-        run: cp cbench/python/packaging/RPM-GPG-KEY-cbench dist/
+      # The bundled (fpm) and native builds are both named cbench-<ver>-1.noarch.rpm
+      # and cbench_<ver>-1_all.deb. Release asset names are unique, so uploading
+      # both would drop one without an error. The bundled ones get a distinct name
+      # (renaming does not touch the signature: it lives inside the file).
+      # Users also need the public key and the debsig policy to verify downloads.
+      - name: Stage release assets
+        run: |
+          set -euo pipefail
+          mkdir release
+          for f in dist/cbench-fpm-rpm/*.rpm; do cp "$f" "release/cbench-bundled-${f##*/cbench-}"; done
+          for f in dist/cbench-fpm-deb/*.deb; do cp "$f" "release/cbench-bundled_${f##*/cbench_}"; done
+          find dist/cbench-native-rpm dist/cbench-native-deb -type f \( -name '*.rpm' -o -name '*.deb' \) \
+            -exec cp {} release/ \;
+          cp cbench/python/packaging/RPM-GPG-KEY-cbench \
+             cbench/python/packaging/cbench-debsig-policy.pol release/
+          ls -l release/
+          # 2 RPMs + 2 DEBs + key + policy; fail loudly rather than publish a partial set
+          test "$(find release -type f | wc -l)" -eq 6
+          test "$(find release -type f -name '*.rpm' | wc -l)" -eq 2
+          test "$(find release -type f -name '*.deb' | wc -l)" -eq 2
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2.3.2
         with:
-          files: dist/**
+          files: release/*
           prerelease: ${{ contains(github.event.release.tag_name, '-') }}
 
       - name: Delete old releases (keep newest 3)
@@ -133,6 +121,5 @@ jobs:
             --jq 'sort_by(.createdAt) | reverse | .[3:] | .[].tagName' \
           | while read -r tag; do
               echo "Deleting release $tag"
-              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" \
-                --yes --cleanup-tag
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
             done
