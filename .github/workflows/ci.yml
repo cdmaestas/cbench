@@ -33,11 +33,13 @@ jobs:
           echo "$files"
           code=false; package=false
           # tests and security cover the package and the job templates; a
-          # workflow change runs everything so the change itself is exercised
-          if echo "$files" | grep -qE '^(cbench/python/|cbench/templates/|\.github/workflows/)'; then
+          # workflow change runs everything so the change itself is exercised.
+          # grep reads a here-string, not a pipe: under pipefail, grep -q can exit
+          # early and SIGPIPE a large `echo`, reading as "no match" and skipping CI.
+          if grep -qE '^(cbench/python/|cbench/templates/|\.github/workflows/)' <<<"$files"; then
             code=true
           fi
-          if echo "$files" | grep -qE '^(cbench/python/|\.github/workflows/)'; then
+          if grep -qE '^(cbench/python/|\.github/workflows/)' <<<"$files"; then
             package=true
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
