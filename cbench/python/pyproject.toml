@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cbench"
-version = "2.0.0"
+version = "2.1.0rc1"
 description = "Cbench HPC benchmarking framework — Python toolchain"
 requires-python = ">=3.9"
 dependencies = [
