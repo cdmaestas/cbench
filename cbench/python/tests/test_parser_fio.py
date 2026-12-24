@@ -186,3 +186,51 @@ def test_metric_units():
     assert units["read_iops"] == "IOPS"
     assert units["write_bw_MiB_s"] == "MiB/s"
     assert units["read_lat_p99_us"] == "us"
+
+
+# ---------------------------------------------------------------------------
+# Regression: silent wrong numbers (units)
+# ---------------------------------------------------------------------------
+
+def _rand_block(unit, avg, p99, bw="12.3MiB/s (12.9MB/s)"):
+    return (
+        "rand_rw: (groupid=0, jobs=4): err= 0: pid=1: Mon\n"
+        f"  read: IOPS=3150, BW={bw}(1GiB/30001msec)\n"
+        f"    clat ({unit}): min=100, max=90000, avg={avg}, stdev=10.00\n"
+        f"    clat percentiles ({unit}):\n"
+        "     |  1.00th=[    4], 50.00th=[   10],\n"
+        f"     | 99.00th=[ {p99} ], 99.90th=[ 9999]\n"
+    )
+
+
+@pytest.mark.parametrize("unit,avg,p99,avg_us,p99_us", [
+    ("usec", "250.5", "900", 250.5, 900.0),
+    ("msec", "5.2", "12", 5200.0, 12000.0),     # was stored as 12 "us": 1000x too small
+    ("nsec", "1500.0", "2000", 1.5, 2.0),       # was stored as 2000 "us": 1000x too large
+])
+def test_p99_is_converted_with_the_unit_of_its_own_percentile_block(unit, avg, p99, avg_us, p99_us):
+    """fio picks nsec/usec/msec per block; p99 must not be left in that unit while
+    the label says us (it gave p99 < avg for a msec run)."""
+    m = get_parser("fio").parse(_rand_block(unit, avg, p99)).metrics
+    assert m["rand_read_lat_avg_us"] == pytest.approx(avg_us)
+    assert m["rand_read_lat_p99_us"] == pytest.approx(p99_us)
+
+
+@pytest.mark.parametrize("bw,mib", [
+    ("800B/s", 800 / 1048576),                  # was 800 MiB/s
+    ("512KiB/s", 0.5),
+    ("300kB/s", 300_000 / 1048576),
+    ("12MB/s", 12_000_000 / 1048576),
+    ("2GiB/s", 2048.0),
+    ("1GB/s", 1e9 / 1048576),
+    ("1TiB/s", 1048576.0),                      # was 1 MiB/s
+])
+def test_bandwidth_unit_conversion_to_mib_s(bw, mib):
+    block = _rand_block("usec", "250.5", "900", bw=f"{bw} (x)")
+    assert get_parser("fio").parse(block).metrics["rand_read_bw_MiB_s"] == pytest.approx(mib)
+
+
+def test_unknown_bandwidth_unit_is_an_error_not_a_guess():
+    r = get_parser("fio").parse(_rand_block("usec", "250.5", "900", bw="5furlongs/s (x)"))
+    assert r.status == "ERROR(FIO)"
+    assert "furlongs" in r.status_detail
