@@ -3,4 +3,6 @@
 # Sets PYTHONPATH so the bundled (or --target-installed) packages are found,
 # then delegates to the cbench entry point.
 export PYTHONPATH=/usr/lib/cbench${PYTHONPATH:+:$PYTHONPATH}
-exec python3 -m cbench.cli.main "$@"
+# `-m cbench` (cbench/__main__.py), not `-m cbench.cli.main`: that module has no
+# __main__ guard, so running it as a script exits 0 without running anything.
+exec python3 -m cbench "$@"
