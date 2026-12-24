@@ -47,24 +47,53 @@ The Python toolchain (`cbench/python/`) is a pip-installable package that replac
 
 ### Install from RPM or DEB (recommended for clusters)
 
-Download the package and GPG public key from the [GitHub Releases page](https://github.com/cdmaestas/cbench/releases).
+Download a package from the [GitHub Releases page](https://github.com/cdmaestas/cbench/releases).
+Each release has two builds of each format:
 
-**RHEL / Rocky / Fedora — with GPG verification (recommended):**
+| Package | Python dependencies | Use it on |
+|---|---|---|
+| `cbench-bundled-<version>-1.noarch.rpm`<br>`cbench-bundled_<version>-1_all.deb` | bundled in the package; needs only `python3` 3.9 or newer | **RHEL / Rocky / Alma 9 and 10**, or anywhere the distribution's `python3-click` / `python3-rich` are too old |
+| `cbench-<version>-1.noarch.rpm`<br>`cbench_<version>-1_all.deb` | the distribution's `python3-click`, `-rich`, `-jinja2`, `-jsonschema`, `-yaml` | Fedora, Debian 13, Ubuntu 24.04 and newer |
+
+RHEL 8 ships Python 3.6, so neither build installs there.
+
+The two builds of a format use the same package name; install one of them.
+
+**RHEL / Rocky / Fedora, with GPG verification (recommended):**
 ```bash
 # Import the signing key once, then install
 sudo rpm --import RPM-GPG-KEY-cbench
-sudo dnf install ./cbench-<version>-1.noarch.rpm
+sudo dnf install ./cbench-bundled-<version>-1.noarch.rpm      # or ./cbench-<version>-1.noarch.rpm
 ```
 
-**RHEL / Rocky / Fedora — skip GPG check (air-gapped or quick install):**
+**RHEL / Rocky / Fedora, skip the GPG check (air-gapped or quick install):**
 ```bash
-sudo dnf install --nogpgcheck ./cbench-<version>-1.noarch.rpm
+sudo dnf install --nogpgcheck ./cbench-bundled-<version>-1.noarch.rpm
 ```
 
 **Ubuntu / Debian:**
 ```bash
-sudo apt install ./cbench_<version>-1_all.deb
+sudo apt install ./cbench-bundled_<version>-1_all.deb          # or ./cbench_<version>-1_all.deb
 ```
+
+The DEBs are signed too (an origin signature, checked with `debsig-verify`). To verify one
+before installing it, trust the key once. The policy file and key come from the release:
+```bash
+sudo apt install debsig-verify gnupg
+FPR=AF555628E508FA03209CB6ECD544DD2486A14FF3
+sudo install -d /etc/debsig/policies/$FPR /usr/share/debsig/keyrings/$FPR
+sudo install -m 644 cbench-debsig-policy.pol /etc/debsig/policies/$FPR/cbench.pol
+gpg --dearmor < RPM-GPG-KEY-cbench | sudo tee /usr/share/debsig/keyrings/$FPR/debsig.gpg >/dev/null
+
+debsig-verify ./cbench-bundled_<version>-1_all.deb && sudo apt install ./cbench-bundled_<version>-1_all.deb
+```
+`debsig-verify` exits non-zero for an unsigned or modified package. `apt` itself does not
+check these signatures.
+
+Check the install worked: `cbench --help` prints the command list, and `man cbench` shows the manual.
+
+Pre-release tags (for example `v2.1.0-rc1`) are packaged as `2.1.0~rc1`, which RPM and APT sort
+*before* `2.1.0`, so the final release upgrades a release candidate.
 
 ### Install from source (development)
 

@@ -1,0 +1,11 @@
+# Constraints for the bundled (fpm) packages only; the native packages use the
+# distribution's own python3-* packages.
+#
+# The bundle is built once and shipped as "noarch", so it must not carry a compiled
+# extension the interpreter *needs*: such a file is specific to one Python version
+# and one CPU architecture. jsonschema 4.18+ requires rpds-py, a compiled extension
+# with no pure-Python fallback; bundled from a Python 3.9 build it made `cbench`
+# fail on every other Python ("No module named 'rpds.rpds'"). jsonschema 4.17.x is
+# pure Python (its compiled helpers, pyrsistent's among them, have fallbacks), and
+# cbench only uses Draft7Validator.
+jsonschema<4.18

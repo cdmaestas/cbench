@@ -41,7 +41,11 @@ jobs:
   # -------------------------------------------------------------------------
   fpm:
     name: fpm ${{ matrix.type }}
-    runs-on: ubuntu-latest
+    # The bundle must run on the oldest supported Python (3.9, EL9's default).
+    # pip bundles whatever the BUILD Python supports: building on 3.12 pulled in
+    # a click that needs 3.10+, and the package died with a SyntaxError on 3.9.
+    # ubuntu-latest (26.04) has no Python 3.9 for setup-python, so pin 24.04.
+    runs-on: ubuntu-24.04
     needs: man
     strategy:
       fail-fast: false
@@ -53,7 +57,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.9"
 
       - name: Set version from tag
         if: github.event_name == 'release'
@@ -62,8 +66,10 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           TAG="${TAG#v}"
-          # RPM forbids hyphens in version; replace with dots (e.g. 2.1.0-rc1 → 2.1.0.rc1)
-          echo "VERSION=${TAG//-/.}" >> "$GITHUB_ENV"
+          # RPM forbids hyphens in the version. Map them to ~, which both rpm and
+          # dpkg sort BEFORE the bare version (2.1.0-rc1 -> 2.1.0~rc1 < 2.1.0);
+          # a dot would sort the rc AFTER the final release.
+          echo "VERSION=${TAG//-/\~}" >> "$GITHUB_ENV"
 
       - name: Restore man pages
         uses: actions/download-artifact@v4
@@ -78,6 +84,48 @@ jobs:
         working-directory: cbench/python/packaging
         run: make fpm-${{ matrix.type }}
 
+      # The bundle is what ships, so run it on the build Python (the minimum
+      # supported one) before packaging it up: a dependency that needs a newer
+      # Python fails here, not on a user's node. jsonschema is imported
+      # explicitly because cbench skips config validation if it cannot import.
+      - name: Smoke test the bundle on Python 3.9 (fpm ${{ matrix.type }})
+        working-directory: cbench/python/packaging
+        env:
+          PYTHONPATH: _stage/usr/lib/cbench
+        run: |
+          python --version
+          python -c 'import click, jinja2, jsonschema, rich, yaml; print("bundled deps import")'
+          # the same entry point /usr/bin/cbench uses; exit status alone proves
+          # nothing (a no-op also exits 0), so require the CLI's actual output
+          out=$(python -m cbench --help)
+          case $out in
+            "Usage: cbench "*) echo "cbench --help works" ;;
+            *) echo "cbench --help printed: '$out'" >&2; exit 1 ;;
+          esac
+
+      # The same bundle on a much newer Python. A compiled extension in the bundle
+      # (one file per Python version and CPU architecture) imports fine on the build
+      # Python and fails here; that is how a jsonschema -> rpds-py dependency made
+      # the bundled packages unusable everywhere but the build interpreter.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Smoke test the same bundle on Python 3.13 (fpm ${{ matrix.type }})
+        working-directory: cbench/python/packaging
+        env:
+          PYTHONPATH: _stage/usr/lib/cbench
+        run: |
+          python --version
+          python -c 'import click, jinja2, jsonschema, rich, yaml; print("bundled deps import")'
+          printf 'max_nodes: 0\n' > "$RUNNER_TEMP/bad.yaml"
+          # config validation must run (cbench refuses to run without jsonschema)
+          out=$(python -m cbench gen-jobs --testset x --ident y --config "$RUNNER_TEMP/bad.yaml" --dry-run 2>&1 || true)
+          case $out in
+            *"Invalid cluster.yaml"*) echo "config validation works on 3.13" ;;
+            *) echo "config validation did not run: '$out'" >&2; exit 1 ;;
+          esac
+
       # Keep RPM/DEB metadata in parity: both must recommend Open MPI.
       - name: Verify MPI recommends (fpm ${{ matrix.type }})
         working-directory: cbench/python/packaging
@@ -88,7 +136,7 @@ jobs:
             rpm -qp --recommends "$(find _dist -name '*.rpm')" > /tmp/rec; cat /tmp/rec; grep -qx 'openmpi-devel' /tmp/rec && grep -qx 'environment-modules' /tmp/rec && grep -qx 'fio' /tmp/rec
           else
             rec=$(dpkg-deb -f "$(find _dist -name '*.deb')" Recommends); echo "$rec"
-            echo "$rec" | grep -q 'openmpi-bin' && echo "$rec" | grep -q 'libopenmpi-dev' && echo "$rec" | grep -q 'environment-modules' && echo "$rec" | grep -qw 'fio'
+            grep -q 'openmpi-bin' <<<"$rec" && grep -q 'libopenmpi-dev' <<<"$rec" && grep -q 'environment-modules' <<<"$rec" && grep -qw 'fio' <<<"$rec"
           fi
 
       - uses: actions/upload-artifact@v4
@@ -119,7 +167,8 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           TAG="${TAG#v}"
-          RPM_VER="${TAG//-/.}"
+          # ~ sorts the rc before the final release (see the fpm step)
+          RPM_VER="${TAG//-/\~}"
           # Patch Version: field in the spec
           awk -v v="Version:        $RPM_VER" \
             '/^Version:/{print v; next} 1' \
@@ -176,13 +225,16 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           TAG="${TAG#v}"
+          # ~ sorts the rc before the final release (see the fpm step); the raw
+          # tag would give 2.1.0-rc1-1, which dpkg sorts after 2.1.0-1.
+          DEB_VER="${TAG//-/\~}"
           # Patch Version: in debian/control
-          awk -v v="Version: $TAG" \
+          awk -v v="Version: $DEB_VER" \
             '/^Version:/{print v; next} 1' \
             cbench/python/packaging/debian/control > /tmp/_ctrl \
             && mv /tmp/_ctrl cbench/python/packaging/debian/control
           # Patch first line of debian/changelog
-          awk -v v="cbench ($TAG-1) unstable; urgency=medium" \
+          awk -v v="cbench ($DEB_VER-1) unstable; urgency=medium" \
             'NR==1{print v; next} 1' \
             cbench/python/packaging/debian/changelog > /tmp/_cl \
             && mv /tmp/_cl cbench/python/packaging/debian/changelog
@@ -208,7 +260,7 @@ jobs:
         working-directory: cbench/python/packaging
         run: |
           rec=$(dpkg-deb -f "$(find _dist -name '*.deb')" Recommends); echo "$rec"
-          echo "$rec" | grep -q 'openmpi-bin' && echo "$rec" | grep -q 'libopenmpi-dev' && echo "$rec" | grep -q 'environment-modules' && echo "$rec" | grep -qw 'fio'
+          grep -q 'openmpi-bin' <<<"$rec" && grep -q 'libopenmpi-dev' <<<"$rec" && grep -q 'environment-modules' <<<"$rec" && grep -qw 'fio' <<<"$rec"
 
       - uses: actions/upload-artifact@v4
         with:

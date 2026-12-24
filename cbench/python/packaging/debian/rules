@@ -28,6 +28,9 @@ override_dh_auto_install:
 	pip3 install --quiet --no-deps \
 	    --target debian/cbench$(LIBDIR) \
 	    $(SRCDIR)
+	# pip's console scripts have the build machine's python in their shebang;
+	# /usr/bin/cbench is the wrapper, so drop them.
+	rm -rf debian/cbench$(LIBDIR)/bin
 	find debian/cbench$(LIBDIR) -name "*.py" \
 	    -exec sed -i "s|$(CURDIR)/debian/cbench||g" {} \; 2>/dev/null || true
 

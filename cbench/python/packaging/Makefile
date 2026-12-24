@@ -55,8 +55,12 @@ stage: clean-stage
 	@if [ ! -d "$(STAGEDIR)$(MANDIR)" ]; then $(MAKE) man; fi
 	mkdir -p "$(STAGEDIR)$(LIBDIR)" "$(STAGEDIR)$(BINDIR)" "$(STAGEDIR)$(DOCDIR)"
 	pip3 install --quiet \
+	    --constraint "$(PKGDIR)bundle-constraints.txt" \
 	    --target "$(STAGEDIR)$(LIBDIR)" \
 	    "$(SRCDIR)[web]"
+	# pip's console scripts (cbench, flask, ...) have the build machine's python in
+	# their shebang; /usr/bin/cbench is the wrapper, so drop them.
+	rm -rf "$(STAGEDIR)$(LIBDIR)/bin"
 	install -m 755 "$(PKGDIR)cbench.wrapper" "$(STAGEDIR)$(BINDIR)/cbench"
 	install -m 644 "$(REPODIR)/README.md"    "$(STAGEDIR)$(DOCDIR)/README.md"
 	install -m 644 "$(REPODIR)/CHANGELOG.md" "$(STAGEDIR)$(DOCDIR)/CHANGELOG.md"

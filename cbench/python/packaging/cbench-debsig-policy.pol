@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!DOCTYPE Policy SYSTEM "https://www.debian.org/debsig/1.0/policy.dtd">
+<Policy xmlns="https://www.debian.org/debsig/1.0/">
+  <Origin Name="cbench" id="AF555628E508FA03209CB6ECD544DD2486A14FF3" Description="cbench release signing key"/>
+  <Selection>
+    <Required Type="origin" File="debsig.gpg" id="AF555628E508FA03209CB6ECD544DD2486A14FF3"/>
+  </Selection>
+  <Verification MinOptional="0">
+    <Required Type="origin" File="debsig.gpg" id="AF555628E508FA03209CB6ECD544DD2486A14FF3"/>
+  </Verification>
+</Policy>
