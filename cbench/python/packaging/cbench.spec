@@ -57,6 +57,11 @@ pip3 install --quiet --no-deps \
     --target %{buildroot}/usr/lib/cbench \
     %{cbench_srcdir}
 
+# pip's console scripts have the build machine's python in their shebang, which
+# rpm turns into an unsatisfiable Requires (e.g. /venv/bin/python3);
+# /usr/bin/cbench is the wrapper, so drop them.
+rm -rf %{buildroot}/usr/lib/cbench/bin
+
 # Strip buildroot prefix from any embedded paths
 find %{buildroot}/usr/lib/cbench -name "*.py" \
     -exec sed -i "s|%{buildroot}||g" {} \; 2>/dev/null || true
