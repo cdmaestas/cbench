@@ -203,3 +203,22 @@ def test_query_limit_counts_runs_not_metric_rows(db):
     assert all(len(r["metrics"]) == 5 for r in rows)
     assert len(db.query(limit=3)) == 3
     assert {r["jobname"] for r in db.query(limit=10, benchmark="fio")} == {"job0", "job1", "job2"}
+
+
+def test_until_with_a_date_includes_that_whole_day(db):
+    """--since D includes all of D; --until D must too. A date-only upper bound used
+    to compare below every timestamp on that day, so one-day queries were always empty."""
+    from datetime import datetime, timezone
+    for ident, ts in (("dec30", datetime(2025, 12, 30, 23, 59, tzinfo=timezone.utc)),
+                      ("dec31-am", datetime(2025, 12, 31, 8, 0, tzinfo=timezone.utc)),
+                      ("dec31-pm", datetime(2025, 12, 31, 18, 30, tzinfo=timezone.utc)),
+                      ("jan01", datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc))):
+        db.store(_make_result(ident=ident, jobname=f"osubw-{ident}-2ppn-16", parsed_at=ts))
+    idents = lambda **kw: sorted(r["ident"] for r in db.query(**kw))  # noqa: E731
+    assert idents(until="2025-12-31") == ["dec30", "dec31-am", "dec31-pm"]
+    assert idents(since="2025-12-31", until="2025-12-31") == ["dec31-am", "dec31-pm"]
+    # a full timestamp is still an exact bound
+    assert idents(until="2025-12-31T12:00:00+00:00") == ["dec30", "dec31-am"]
+    # and trend() shares the rule
+    t = db.trend(benchmark="osubw", metric="unidir_bw", until="2025-12-31")
+    assert sorted(r["ident"] for r in t) == ["dec30", "dec31-am", "dec31-pm"]

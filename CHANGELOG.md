@@ -7,6 +7,70 @@ See `cbench/CHANGES` for the v1.x Perl toolchain history.
 
 ## [Unreleased]
 
+### Breaking changes — read first
+
+**Results from earlier runs are not comparable.** The tests below measure something
+different now, so re-run your baseline with this release before comparing against old
+numbers. (Each is described under *Changed*.)
+- **IOR** (`io_ior*`): `-t` follows the IO profile (8m on parallel filesystems) instead of
+  a fixed 128m, and `-b` scales with node RAM instead of a fixed 1024m. `iosanity` keeps
+  `-t 1m`.
+- **bonnie++**: one instance per IO thread (was always 3), sized to write 2× RAM in
+  aggregate (was ~6×), and run in the configured IO target when one is set. Create and
+  delete rates are labelled `/s`, not `K/s` (the numbers were always per second).
+- **fio** (snb and gen-jobs): metrics are reported per job under new names (below), jobs are
+  time-capped at `fio_runtime_s`, files are 256 MiB with O_DIRECT, and the sequential job
+  uses the profile block size. The old `read_iops`/`write_iops` were the sequential job's.
+- **Random (IOPS) tests** in iozone and gpfsperf use 4k transfers (they used the
+  profile's 4m–16m, which measured large-block random bandwidth).
+- **HPL `N`** from `compute_n` / `find-n` is about 2% smaller (a true floor, no Perl ×1.02).
+- **Single-node IO jobs** are generated once at their real concurrency
+  (`<bench>-<T>ppn-<T>`), not as `…-1ppn-1`.
+- **mdtest** is reported as the *Mean* column, IOR as *Max*. Both are unchanged, but compare
+  like with like.
+
+**Renamed.** Old names keep working unless noted.
+- cluster.yaml `fio_profile` / `fio_seq_bs` → `io_profile` / `io_seq_bs` (the old names print
+  a deprecation warning; setting both is an error). `snb run --fio-profile` →
+  `--io-profile`.
+- snb fio metrics: `read_iops`, `write_iops`, … → `seq_{read,write}_bw_MiB_s`,
+  `rand_{read,write}_{iops,bw_MiB_s,lat_avg_us,lat_p99_us}`, `create_ops`, `stat_ops`,
+  `delete_ops`. **No alias**: old snb fio rows keep their old names in the database.
+- gpfsperf metrics, when one job runs several operations, are prefixed `<op>_<pattern>_`
+  (`read_rand_iops`). A single operation keeps the plain names.
+- **Parser names** `bandwidth`, `latency`, `collective`, `shakedown` and `mpisanity` no
+  longer resolve a parser. They were testset names, not benchmark names, and each name now has
+  one owner. Generated jobs are unaffected (a job directory is named for its benchmark); a
+  hand-made directory such as `latency-1ppn-2` now parses as `NO_PARSER`.
+
+**Behaviour that now fails or reports differently.**
+- `snb run` no longer runs fio by default; select it with `--tests` and give `--fs-target`.
+- `gen-jobs` needs a memory source (`--nodefacts`, or `memory_per_node_mb` set in
+  cluster.yaml) for the `io`, `iometadata`, `linpack`, `hpcc` and `shakedown` testsets.
+- `start-jobs`: a failed submission, a failed Slurm/Torque queue query in throttled mode, and
+  a failing interactive job are errors (they used to count as success, or as "0 jobs queued").
+- `cbench parse` statuses: a failed MPI launch is `FILTER_ERROR` (was `NOTSTARTED`); an
+  unfinished fio, gpfsperf or iozone job is `ERROR(STARTED)`; a failed fio job is
+  `ERROR(FIO)`; a gpfsperf job missing an operation is `ERROR(INCOMPLETE)` (was `PASSED`).
+  `parse` reads each job's newest output, not whichever file the directory listing returned first.
+- `query --limit N` counts runs, so it returns more rows than before; `--until DATE` now
+  includes that day.
+- Open MPI jobs launch with `--map-by ppr:N:node` (Open MPI 1.8 or newer) through
+  `${CBENCH_OMPI_RUN:-orterun}`, which picks `mpirun` on Open MPI 5.
+
+**Packaging.**
+- **Every package before this release installed a `cbench` command that did nothing**
+  (exit 0, no output). Upgrade rather than work around it.
+- Releases carry two builds of each format: `cbench-bundled-…` (Python dependencies included;
+  for RHEL/Rocky 9 and 10) and `cbench-…` (the distribution's Python packages; for Fedora,
+  Debian 13, Ubuntu 24.04+). Both used to be uploaded under the same file name, so one
+  replaced the other.
+- Pre-release tags are packaged as `2.1.0~rc1` so RPM and APT sort them before `2.1.0`.
+- RPMs are signed in the format every rpm reads (rpm 6's default is invisible to rpm 4.x, so
+  EL8/EL9 saw them as unsigned), and DEBs are signed too; see the README.
+- Python 3.9 or newer, as before. RHEL 8 (Python 3.6) cannot install either build.
+
+
 ### Added
 - **`cbench mcp`: an MCP server** (stdio; optional `cbench[mcp]` extra, Python 3.10+) that lets an
   MCP client such as Claude drive cbench.
@@ -195,6 +259,31 @@ See `cbench/CHANGES` for the v1.x Perl toolchain history.
   `tree_remove`; bonnie++ results include an `instances` count.
 
 ### Fixed
+- **The installed `cbench` command printed nothing.** `/usr/bin/cbench` ran
+  `python3 -m cbench.cli.main`, a module with no `__main__` guard, so every package exited 0 without
+  running the CLI. It runs `python3 -m cbench` now, and the test suite runs the wrapper's target.
+- **Silent wrong numbers in the fio parser.** p99 latency was never converted from the unit of its
+  own `clat percentiles (<unit>)` block: a msec run reported p99 12 "us" beside an average of
+  5200 us. `BW=800B/s` was read as 800 MiB/s and `1TiB/s` as 1 MiB/s. Both are converted, and
+  an unrecognised unit is `ERROR(FIO)` instead of a guess.
+- **A gpfsperf job with one failed operation was `PASSED`** with the others' results. It is
+  `ERROR(INCOMPLETE)` and names the missing operation.
+- **`query --since D --until D` always returned nothing:** a date-only `--until` excluded its
+  own day.
+- **`parse` per-node comparison ranked CPU percentages** as "higher is better", flagging a node
+  for doing more work and never flagging high I/O wait. They are context, not compared.
+- **Release pipeline:**
+  - The RPM signature was invisible to rpm 4.x (EL8, EL9), and the signing macro broke on
+    rpm 6 ("no command supplied"), so the signing job failed.
+  - The native RPM required `/venv/bin/python3` (a pip console script's shebang) and could
+    not be installed.
+  - The bundled packages were built on Python 3.12 and carried `click` 8.2+ (needs 3.10) and a
+    compiled `rpds-py`, so they failed with a `SyntaxError` on Python 3.9 and with
+    `No module named 'rpds.rpds'` on any other Python. They are built on 3.9 with
+    `jsonschema<4.18` and smoke-tested on 3.9 and 3.13.
+  - Pruning old releases deleted their git tags (`--cleanup-tag`). Tags are kept.
+  - CI change detection piped `echo` into `grep -q`; under pipefail that can read as "no match" and
+    skip every check while `ci-ok` passes.
 - **Man pages:** every page's footer showed `None` for the version (`gen_manpages.py` never
   passed one), and 28 of 33 NAME lines were cut at 45 characters with "...". Pages now carry
   the package version and each command's full first sentence. Click's `\b` no-rewrap marker

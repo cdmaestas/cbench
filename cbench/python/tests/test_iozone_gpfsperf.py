@@ -267,3 +267,24 @@ def test_gpfsperf_iops_bytes_never_exceed_the_file():
     nv = _nv(gpfs_free=600 * 1024)                          # tiny target -> capped file
     g = iosizing.gpfsperf_tokens(nv, ClusterConfig(), testset="iogpfs", benchmark="gpfsperf")
     assert int(g["GPFSPERF_IOPS_BYTES"][:-1]) <= int(g["GPFSPERF_SIZE"][:-1])
+
+
+def test_gpfsperf_one_failed_operation_is_not_passed():
+    """A job runs create/read/read-rand/write-rand with no early exit. If one
+    operation prints no result the others still do, and the job used to come out
+    PASSED with that operation silently missing."""
+    cut_from = _GPFSPERF.index("  recSize 8M nBytes 15056M fileSize 15056M\n  nProcesses 1 nThreadsPerProcess 4\n    Data rate was 409600")
+    cut_to = _GPFSPERF.index("Cbench joblaunch cmd line: /usr/lpp/mmfs/samples/perf/gpfsperf write rand")
+    broken = _GPFSPERF[:cut_from] + "gpfsperf: read failed: Input/output error\n" + _GPFSPERF[cut_to:]
+    assert "Cbench gpfsperf: finished" in broken
+    r = GpfsperfParser().parse(broken)
+    assert r.status == "ERROR(INCOMPLETE)"
+    assert "read_rand" in r.status_detail
+    # what did finish is still reported
+    assert r.metrics["create_seq_throughput_MB_s"] == pytest.approx(100.0)
+    assert r.metrics["write_rand_throughput_MB_s"] == pytest.approx(80.0)
+    assert "read_rand_throughput_MB_s" not in r.metrics
+
+
+def test_gpfsperf_complete_job_is_still_passed():
+    assert GpfsperfParser().parse(_GPFSPERF).status == "PASSED"

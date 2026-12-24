@@ -6,8 +6,8 @@ single-node test on every node of a pool and print ``node=<name>`` on their
 them by benchmark (the job's benchmark name without the trailing node), and for
 each metric compares every node with the group median: a node more than
 ``pct`` percent worse is an outlier. Throughput and IOPS are better when
-higher, latency when lower; bookkeeping values (bytes transferred, process
-and thread counts, thread utilization) are not compared.
+higher, latency when lower; bookkeeping and load values (bytes transferred, process
+and thread counts, thread utilization, CPU percentages) are not compared.
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ import statistics
 from dataclasses import dataclass
 
 _NODE_RE = re.compile(r"^Cbench gpfsperf: .*\bnode=(\S+)", re.MULTILINE)
-_SKIP = ("bytes_transferred", "thread_utilization", "nprocesses", "nthreads_per_process")
+# bookkeeping and load figures: context for a result, not a figure of merit
+# (cpu_*_pct would otherwise count as "higher is better")
+_SKIP = ("bytes_transferred", "thread_utilization", "nprocesses", "nthreads_per_process", "cpu_")
 
 
 def node_from_output(stdout: str) -> str | None:

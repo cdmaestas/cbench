@@ -236,3 +236,23 @@ def test_unsafe_node_names_are_refused(tmp_path, bad):
                                    "--group", "gpfs-node", "--nodelist", bad])
     assert res.exit_code != 0 and "not a valid host name" in res.output
     assert not (tmp_path / "io-default" / "r1").exists() or not any((tmp_path / "io-default" / "r1").iterdir())
+
+
+def test_cpu_percentages_are_context_not_ranked():
+    """cpu_*_pct describe load; ranking them "higher is better" flagged a node for
+    doing more work (low idle) and could never flag high iowait. Only throughput,
+    IOPS and latency are compared."""
+    def row(node, **m):
+        base = {"throughput_MB_s": 1000.0, "latency_avg_ms": 5.0, **m}
+        return {"node": node, "status": "PASSED", "benchmark": f"gpfsperfnode-gpfsnode-{node}",
+                "metrics": base}
+    rows = [row("n1", cpu_idle_pct=90.0, cpu_wait_pct=1.0, cpu_user_pct=5.0),
+            row("n2", cpu_idle_pct=88.0, cpu_wait_pct=1.1, cpu_user_pct=6.0),
+            row("n3", cpu_idle_pct=40.0, cpu_wait_pct=60.0, cpu_user_pct=30.0)]
+    _, outliers = nodecompare.compare(rows, 10.0)
+    assert outliers == []
+    assert not nodecompare.compared("write_seq_cpu_idle_pct")
+    # a real throughput regression is still caught
+    rows[2]["metrics"]["throughput_MB_s"] = 500.0
+    _, outliers = nodecompare.compare(rows, 10.0)
+    assert [(o.node, o.metric) for o in outliers] == [("n3", "throughput_MB_s")]

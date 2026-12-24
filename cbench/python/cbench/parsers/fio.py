@@ -43,6 +43,10 @@ _CLAT_RE = re.compile(
     r"^\s*clat\s+\((\w+)\):.*?\bavg=\s*([\d.]+)"
 )
 
+# "clat percentiles (msec):" — the unit applies to the values below it, and fio
+# chooses it per block (it can differ from the "clat (usec):" average above)
+_PCT_UNIT_RE = re.compile(r"clat percentiles\s+\((\w+)\)")
+
 # Percentile line — we grab the 99.00th value
 # "   |  ..., 99.00th=[   50], ..."
 _P99_RE = re.compile(r"99\.00th=\[\s*([\d]+)\s*\]")
@@ -64,33 +68,45 @@ def _iops_to_float(value: str, suffix: str) -> float:
 
 
 def _bw_to_mib_s(value: str, unit: str) -> float:
-    """Convert bandwidth to MiB/s regardless of reported unit."""
+    """Convert a fio bandwidth to MiB/s. An unrecognised unit raises ValueError:
+    returning the number as-is would be off by a factor of 10^3 to 10^6."""
     v = float(value)
     u = unit.upper()
-    if u.startswith("GIB"):
-        return v * 1024.0
+    if u == "B":
+        return v / 1048576.0
     if u.startswith("KIB"):
         return v / 1024.0
     if u.startswith("MIB"):
         return v
-    # MB/s (decimal) — close enough
-    if u.startswith("MB"):
-        return v / 1.048576
-    if u.startswith("GB"):
-        return v * 1000.0 / 1.048576
+    if u.startswith("GIB"):
+        return v * 1024.0
+    if u.startswith("TIB"):
+        return v * 1048576.0
+    # decimal units: 1 MB = 10^6 bytes
     if u.startswith("KB"):
-        return v / 1048.576
-    return v
+        return v * 1e3 / 1048576.0
+    if u.startswith("MB"):
+        return v * 1e6 / 1048576.0
+    if u.startswith("GB"):
+        return v * 1e9 / 1048576.0
+    if u.startswith("TB"):
+        return v * 1e12 / 1048576.0
+    raise ValueError(f"unrecognized fio bandwidth unit {unit!r}/s")
 
 
 def _clat_to_us(avg: str, unit: str) -> float:
+    """Convert a fio latency to microseconds; an unknown unit raises ValueError."""
     v = float(avg)
     u = unit.lower()
-    if u == "msec" or u == "ms":
+    if u in ("usec", "us"):
+        return v
+    if u in ("msec", "ms"):
         return v * 1000.0
-    if u == "nsec" or u == "ns":
+    if u in ("nsec", "ns"):
         return v / 1000.0
-    return v  # usec
+    if u in ("sec", "s"):
+        return v * 1e6
+    raise ValueError(f"unrecognized fio latency unit {unit!r}")
 
 
 # Job block header: "rand_rw: (groupid=0, jobs=4): err= 0: pid=1234: ..."
@@ -124,6 +140,7 @@ def _direction_metrics(lines: list[str]) -> dict[str, float]:
     metrics: dict[str, float] = {}
     current_dir = ""
     in_percentile_block = False
+    pct_unit = "usec"
 
     for line in lines:
         m = _JOB_LINE_RE.match(line)
@@ -142,12 +159,15 @@ def _direction_metrics(lines: list[str]) -> dict[str, float]:
 
         if "clat percentiles" in line and current_dir:
             in_percentile_block = True
+            mu = _PCT_UNIT_RE.search(line)
+            pct_unit = mu.group(1) if mu else "usec"
             continue
 
         if in_percentile_block and current_dir:
             m99 = _P99_RE.search(line)
             if m99:
-                metrics.setdefault(f"{current_dir}_lat_p99_us", float(m99.group(1)))
+                metrics.setdefault(f"{current_dir}_lat_p99_us",
+                                   _clat_to_us(m99.group(1), pct_unit))
             # Percentile block ends when we hit a non-pipe line
             if line.strip() and not line.strip().startswith("|"):
                 in_percentile_block = False
@@ -212,11 +232,14 @@ class FioParser(BenchmarkParser):
 
         metrics: dict[str, float] = {}
         role_sections = [(_ROLES[name], body) for name, body in sections if name in _ROLES]
-        if role_sections:
-            for role, body in role_sections:
-                metrics.update(_role_metrics(role, _direction_metrics(body)))
-        else:
-            metrics = _direction_metrics(lines)
+        try:
+            if role_sections:
+                for role, body in role_sections:
+                    metrics.update(_role_metrics(role, _direction_metrics(body)))
+            else:
+                metrics = _direction_metrics(lines)
+        except ValueError as exc:   # a unit we cannot convert: say so, don't guess
+            return ParseResult(status="ERROR(FIO)", status_detail=str(exc))
 
         # one entry per distinct failure (each job clone repeats it)
         errors = list(dict.fromkeys(

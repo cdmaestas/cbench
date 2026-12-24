@@ -159,6 +159,9 @@ class GpfsperfParser(BenchmarkParser):
             sections = [("", "", stdout.splitlines())]
 
         parsed = [(op, pat, _section_metrics(body)) for op, pat, body in sections]
+        # an operation that was launched but printed no result (the job script
+        # carries on to the next one, so the end line still appears)
+        missing = [f"{op}_{pat}" for op, pat, m in parsed if op and "throughput_MB_s" not in m]
         parsed = [(op, pat, m) for op, pat, m in parsed if "throughput_MB_s" in m]
         if not parsed:
             if _JOB_END in stdout:
@@ -173,14 +176,19 @@ class GpfsperfParser(BenchmarkParser):
         if len(parsed) == 1:
             op, pat, metrics = parsed[0]
             detail = f"operation={op} pattern={pat}" if op else ""
-            return ParseResult(status="PASSED", metrics=metrics, status_detail=detail)
-
-        combined: dict[str, float] = {}
-        for op, pat, op_metrics in parsed:
-            for k, v in op_metrics.items():
-                combined[f"{op}_{pat}_{k}" if k in _PER_OP else k] = v
-        detail = "operations=" + ",".join(f"{op}_{pat}" for op, pat, _ in parsed)
-        return ParseResult(status="PASSED", metrics=combined, status_detail=detail)
+        else:
+            metrics = {}
+            for op, pat, op_metrics in parsed:
+                for k, v in op_metrics.items():
+                    metrics[f"{op}_{pat}_{k}" if k in _PER_OP else k] = v
+            detail = "operations=" + ",".join(f"{op}_{pat}" for op, pat, _ in parsed)
+        if missing:
+            # the operations that did finish are still reported, but the job is
+            # not PASSED: its summary would silently lack part of the workload
+            return ParseResult(
+                status="ERROR(INCOMPLETE)", metrics=metrics,
+                status_detail=f"no result for: {', '.join(missing)}; {detail}")
+        return ParseResult(status="PASSED", metrics=metrics, status_detail=detail)
 
     def metric_units(self) -> dict[str, str]:
         base = {
