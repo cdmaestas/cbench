@@ -70,6 +70,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_dedup
 """
 
 
+def _until_bound(until: str) -> str:
+    """Upper bound for ``parsed_at <= ?``. ``--since 2025-12-31`` matches everything
+    from the start of that day, so a date-only ``--until 2025-12-31`` must match
+    through its end; compared as text, the bare date sorts before every timestamp
+    on that day and a one-day query came back empty. A full timestamp is kept."""
+    if len(until) == 10 and until[4] == "-" and until[7] == "-":
+        return until + "T23:59:59.999999"
+    return until
+
+
 class ResultsDB:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -173,7 +183,7 @@ class ResultsDB:
             params.append(since)
         if until:
             where.append("r.parsed_at <= ?")
-            params.append(until)
+            params.append(_until_bound(until))
 
         where_clause = ("WHERE " + " AND ".join(where)) if where else ""
 
@@ -245,7 +255,7 @@ class ResultsDB:
             params.append(since)
         if until:
             where.append("r.parsed_at <= ?")
-            params.append(until)
+            params.append(_until_bound(until))
 
         where_clause = "WHERE " + " AND ".join(where)
 
