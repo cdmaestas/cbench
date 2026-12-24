@@ -259,6 +259,14 @@ numbers. (Each is described under *Changed*.)
   `tree_remove`; bonnie++ results include an `instances` count.
 
 ### Fixed
+- **`nodehwtest`: bad memory was reported as `memtester_fail=0`.** The parser looked for
+  `FAILED`, but memtester prints `FAILURE`. A memtester that was killed now counts as
+  `memtester_incomplete`, and one that could not start (memlock limit) as the new
+  `memtester_error`. Re-check nodes accepted on earlier results.
+- **`nodehwtest parse --load-targets` never checked a metric that was identical on every
+  baseline node**, which includes every pass/fail flag and the CPU count. Any change above
+  0.1% is now flagged; its Delta% shows `n/a` (`null` in JSON) because there is no spread
+  to compare with. Save a new baseline to include `memtester_error`.
 - **The installed `cbench` command printed nothing.** `/usr/bin/cbench` ran
   `python3 -m cbench.cli.main`, a module with no `__main__` guard, so every package exited 0 without
   running the CLI. It runs `python3 -m cbench` now, and the test suite runs the wrapper's target.

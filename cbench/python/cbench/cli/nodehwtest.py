@@ -141,6 +141,14 @@ def _dispatch(
                 strings[k] = str(v)
 
 
+# Target files hold four decimals, so a mean read back can be off by this much, and
+# a stddev that reads 0.0000 can have been this large.
+_TARGET_ROUNDING = 0.00015
+# Where every target node agreed, ignore a drift below 0.1%: a kernel update moves
+# MemTotal by a few kB. A lost DIMM or CPU is far larger.
+_IDENTICAL_TOLERANCE = 0.001
+
+
 def _load_targets(target_file: Path) -> dict[str, dict[str, float]]:
     """Read a target values file → {key: {mean, max, min, stddev}}."""
     targets: dict[str, dict[str, float]] = {}
@@ -584,8 +592,11 @@ def parse_cmd(
 
     # -- flag outliers --
     if not no_errors and targets:
-        console.print("\n[bold red]Nodes with tests exceeding two standard deviations (95%):[/bold red]")
-        outliers: list[tuple[str, str, float, float, float, float, float, int]] = []
+        console.print(
+            "\n[bold red]Nodes with tests exceeding two standard deviations (95%), "
+            "or differing where all target nodes agreed:[/bold red]"
+        )
+        outliers: list[tuple[str, str, float, float, float, float | None, float, int]] = []
 
         for node in sorted(nodehash):
             for k, vals in sorted(nodehash[node].items()):
@@ -594,9 +605,11 @@ def parse_cmd(
                 val = statistics.mean(vals)
                 t = targets[k]
                 delta = abs(val - t["mean"])
-                if delta == 0:
-                    continue
                 if t["stddev"] == 0:
+                    # Every baseline node agreed: a pass/fail flag, a CPU count.
+                    # Any real change is news, but there is no spread to divide by.
+                    if delta > max(_TARGET_ROUNDING, abs(t["mean"]) * _IDENTICAL_TOLERANCE):
+                        outliers.append((node, k, val, t["mean"], delta, None, 0.0, len(vals)))
                     continue
                 if delta >= 2 * t["stddev"]:
                     pct = (delta / t["stddev"]) * 100
@@ -615,7 +628,7 @@ def parse_cmd(
                     tbl.add_row(
                         node, k,
                         f"{actual:.4f}", f"{good:.4f}",
-                        f"{pct:.1f}%", f"{stddev:.4f}",
+                        "n/a" if pct is None else f"{pct:.1f}%", f"{stddev:.4f}",
                     )
                 console.print(tbl)
             else:

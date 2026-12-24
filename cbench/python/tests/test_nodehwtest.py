@@ -1,5 +1,6 @@
 """Tests for nodehwtest hw_test parsers and CLI logic."""
 
+import json
 import textwrap
 import pytest
 from cbench.hw_tests import REGISTRY, get_hw_test
@@ -268,27 +269,131 @@ def test_npb_parse():
 # memtester
 # ---------------------------------------------------------------------------
 
-MEMTESTER_OUTPUT = textwrap.dedent("""\
-    Elapsed Time: 10.5 minutes
-    Loop 3
-    PASSED all tests
-""").splitlines()
+# As node_hw_test writes it: one memtester per CPU, between begin/end marks. The
+# FAILURE line is memtester 4.3.0's own format.
+MEMTESTER_ONE = """\
+====> process {i}/2 begin
+memtester version 4.3.0 (64-bit)
+got  1024MB (1073741824 bytes), trying mlock ...locked.
+Loop 1/1:
+  Stuck Address       : ok
+  Random Value        : ok
+  Compare XOR         : ok
 
-MEMTESTER_FAIL_OUTPUT = textwrap.dedent("""\
-    Elapsed Time: 5.0 minutes
-    FAILED stuck address test
-""").splitlines()
+Done.
+====> process {i}/2 end
+"""
+MEMTESTER_OUTPUT = (
+    MEMTESTER_ONE.format(i=1) + MEMTESTER_ONE.format(i=2) + "Memtester Elapsed Time: 10.5 minutes\n"
+)
+MEMTESTER_BAD_OUTPUT = MEMTESTER_OUTPUT.replace(
+    "Random Value        : ok",
+    "Random Value        : FAILURE: 0x5a5a5a5a5a5a5a5a != 0x5a5a5a5a5a5a5a5b at offset 0x01f3a2c0.",
+    1,
+)
+
+
+def _memtester(text):
+    return get_hw_test("memtester").parse(text.splitlines())
+
 
 def test_memtester_pass():
-    hw = get_hw_test("memtester")
-    data = hw.parse(MEMTESTER_OUTPUT)
+    data = _memtester(MEMTESTER_OUTPUT)
     assert data["memtester_fail"] == 0
+    assert data["memtester_incomplete"] == 0
+    assert data["memtester_error"] == 0
+    assert data["memtester_loops"] == 1
     assert data["memtester_elapsed_minutes"] == pytest.approx(10.5)
 
-def test_memtester_fail():
-    hw = get_hw_test("memtester")
-    data = hw.parse(MEMTESTER_FAIL_OUTPUT)
-    assert data["memtester_fail"] == 1
+
+def test_memtester_reports_bad_memory():
+    assert _memtester(MEMTESTER_BAD_OUTPUT)["memtester_fail"] == 1
+
+
+def test_memtester_one_killed_process_is_incomplete():
+    data = _memtester(MEMTESTER_OUTPUT.replace("Done.\n", "", 1))
+    assert data["memtester_incomplete"] == 1
+
+
+def test_memtester_without_output_is_incomplete():
+    assert _memtester("")["memtester_incomplete"] == 1
+
+
+def test_memtester_refused_run_is_an_error():
+    data = _memtester("ERROR: memtester.run() we can only lock 64 KB out of 1024 MB required")
+    assert data["memtester_error"] == 1
+    assert data["memtester_incomplete"] == 0
+
+
+# ---------------------------------------------------------------------------
+# comparing against a saved baseline
+# ---------------------------------------------------------------------------
+
+def _write_node(ident_dir, node, cpus=64, mem_kb=263000000, memtester=MEMTESTER_OUTPUT):
+    ident_dir.mkdir(parents=True, exist_ok=True)
+    text = "hdr\nCBENCH MARK: ITERATION 1\nCBENCH MARK: MODULE cpuinfo\n"
+    text += "bogomips : 5000.00\n" * cpus
+    text += f"CBENCH MARK: MODULE meminfo\nMemTotal:       {mem_kb} kB\n"
+    text += f"CBENCH MARK: MODULE memtester\n{memtester}"
+    (ident_dir / f"{node}.node_hw_test.run0001").write_text(text)
+
+
+@pytest.fixture
+def baseline(tmp_path):
+    """Eight identical healthy nodes and the targets saved from them."""
+    ident_dir = tmp_path / "nodehwtest" / "run1"
+    for i in range(1, 9):
+        _write_node(ident_dir, f"n{i}")
+    _parse_against(tmp_path, "--characterize", "--save-targets", "base")
+    return ident_dir
+
+
+def _parse_against(cbenchtest, *args):
+    from click.testing import CliRunner
+
+    from cbench.cli.nodehwtest import nodehwtest_group
+
+    result = CliRunner().invoke(
+        nodehwtest_group,
+        ["parse", "--ident", "run1", "--cbenchtest", str(cbenchtest), *args],
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_baseline_unchanged_nodes_are_not_outliers(tmp_path, baseline):
+    assert "No outliers detected" in _parse_against(tmp_path, "--load-targets", "base")
+
+
+@pytest.mark.parametrize(
+    ("change", "metric"),
+    [
+        ({"memtester": MEMTESTER_BAD_OUTPUT}, "memtester_fail"),
+        ({"memtester": MEMTESTER_OUTPUT.replace("Done.\n", "", 1)}, "memtester_incomplete"),
+        ({"cpus": 32}, "cpuinfo_num"),
+        ({"mem_kb": 131500000}, "meminfo_mem_total"),
+    ],
+    ids=["bad-memory", "memtester-killed", "lost-cpus", "lost-memory"],
+)
+def test_baseline_flags_a_change_where_all_nodes_agreed(tmp_path, baseline, change, metric):
+    _write_node(baseline, "n4", **change)
+    out = _parse_against(tmp_path, "--load-targets", "base", "--output", "json")
+    rows = json.loads(out[out.index("[\n") : out.rindex("]") + 1])
+    assert {"n4"} == {r["node"] for r in rows}
+    row = next(r for r in rows if r["test"] == metric)
+    assert row["stddev"] == 0
+    assert row["delta_pct"] is None  # there is no spread to express it in
+    table = _parse_against(tmp_path, "--load-targets", "base")
+    assert metric in table and "n/a" in table
+
+
+def test_baseline_ignores_rounding_and_tiny_drift(tmp_path, baseline):
+    _write_node(
+        baseline, "n4", mem_kb=263000004,
+        memtester=MEMTESTER_OUTPUT.replace("10.5 minutes", "10.50004 minutes"),
+    )
+    assert "No outliers detected" in _parse_against(tmp_path, "--load-targets", "base")
 
 
 # ---------------------------------------------------------------------------
