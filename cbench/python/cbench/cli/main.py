@@ -1176,7 +1176,8 @@ def rm_failed(
 @click.option("--cluster", default=None)
 @click.option("--testset", default=None)
 @click.option("--ident", default=None)
-@click.option("--status", default=None)
+@click.option("--status", default=None,
+              help="Exact status, e.g. PASSED; ERROR matches every ERROR(...)")
 @click.option("--since", default=None, help="ISO date string, e.g. 2025-01-01")
 @click.option("--until", default=None, help="ISO date string upper bound, e.g. 2025-12-31")
 @click.option("--limit", default=100, type=int)

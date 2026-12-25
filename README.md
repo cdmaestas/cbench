@@ -453,6 +453,9 @@ cbench nodehwtest parse --ident run1 --load-targets baseline
 
 # Store parsed metrics to the SQLite DB (queryable via cbench query --testset nodehwtest)
 cbench nodehwtest parse --ident run1 --store
+
+# List the nodes with a failed, unfinished or unreadable run
+cbench query --testset nodehwtest --ident run1 --status ERROR
 ```
 
 Output files are named `<node>.node_hw_test.run<NNNN>` in `$CBENCHTEST/nodehwtest/<ident>/`.
@@ -461,6 +464,11 @@ Output files are named `<node>.node_hw_test.run<NNNN>` in `$CBENCHTEST/nodehwtes
 Where every baseline node agreed (pass/fail flags, CPU count), any change above 0.1% is flagged,
 except in how long a test took. A run file with no measurements, or from a run that did not finish, makes
 `parse` exit 1.
+
+`--store` records each node as `PASSED` or as an `ERROR(...)` from its own results: `FAILED VERIFICATION`
+(a test found a fault), `RUNTIME` (a test could not run), `INCOMPLETE` (a test or the run did not
+finish) or `NO RESULTS`. `status_detail` names every metric or file behind it. It covers all the
+tests that ran, also with `--class`. A baseline outlier does not change the status.
 
 The nodes need Perl with its `lib` module (`perl-lib` on EL9) to run `node_hw_test`.
 

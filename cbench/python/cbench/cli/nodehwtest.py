@@ -163,6 +163,36 @@ def _finished(path: Path) -> bool:
     return f"{CBENCH_MARK} FINISHED" in path.read_text(errors="replace")
 
 
+# What a nonzero pass/fail metric from a hw_test parser says about the node, worst
+# first. npb_error means a kernel failed its verification, not that npb didn't run.
+_FLAG_STATUS = (
+    ("ERROR(FAILED VERIFICATION)", re.compile(r"_(fail|failed)$|^npb_error$")),
+    ("ERROR(RUNTIME)", re.compile(r"_(error|notloaded|notworking)$")),
+    ("ERROR(INCOMPLETE)", re.compile(r"_(incomplete|hung)$")),
+)
+_STATUS_ORDER = [status for status, _ in _FLAG_STATUS] + ["ERROR(NO RESULTS)"]
+
+
+def _flag_problems(numeric: dict[str, list[float]]) -> list[tuple[str, str]]:
+    """(status, metric) for every pass/fail metric that reports a problem."""
+    problems = []
+    for key, vals in sorted(numeric.items()):
+        if any(v > 0 for v in vals):
+            for status, pattern in _FLAG_STATUS:
+                if pattern.search(key):
+                    problems.append((status, key))
+                    break
+    return problems
+
+
+def _node_status(problems: list[tuple[str, str]]) -> tuple[str, str]:
+    """The status and status_detail to store: the worst problem, and all of them."""
+    if not problems:
+        return "PASSED", ""
+    status = min((s for s, _ in problems), key=_STATUS_ORDER.index)
+    return status, "; ".join(dict.fromkeys(detail for _, detail in problems))
+
+
 def _report_bad_runs(unread: list[Path], unfinished: list[Path]) -> None:
     for f in unread:
         console.print(f"[red]ERROR: no measurements in {f.name}; its node was not checked[/red]")
@@ -515,6 +545,8 @@ def parse_cmd(
     # nodehash: node → {metric: [values]}
     nodehash: dict[str, dict[str, list]] = {}
     node_iterations: dict[str, int] = {}
+    # node → [(status, detail)], for the status that --store records
+    problems: dict[str, list[tuple[str, str]]] = {}
     unread: list[Path] = []  # run files that held no measurement
     unfinished: list[Path] = []
     total_files = 0
@@ -535,9 +567,16 @@ def parse_cmd(
             numeric, strings, _elapsed = _parse_run_file(f)
             if not strings and not numeric.keys() - _DURATION_METRICS:
                 unread.append(f)
+                problems.setdefault(node, []).append(
+                    ("ERROR(NO RESULTS)", f"no measurements in {f.name}"))
                 continue
             if not _finished(f):
                 unfinished.append(f)
+                problems.setdefault(node, []).append(
+                    ("ERROR(INCOMPLETE)", f"{f.name} did not finish"))
+            # Before the --class filter: the database has one row per node, so
+            # PASSED must not hide a failure in a test outside the class.
+            problems.setdefault(node, []).extend(_flag_problems(numeric))
 
             # filter by test_class if requested
             if test_class:
@@ -687,16 +726,19 @@ def parse_cmd(
             console.print(f"  Mean: {mean:.2f}  Min: {min(vals)}  Max: {max(vals)}")
 
     # -- store to DB --
-    if store and nodehash:
+    if store:
         db_path = Path(cbenchtest) / "cbench_results.db"
         db = ResultsDB(db_path)
-        stored_count = 0
-        for node, metrics in nodehash.items():
+        stored_count = not_passed = 0
+        # A node whose output could not be read is stored too, or its row from an
+        # earlier parse would go on saying PASSED.
+        for node, node_problems in problems.items():
             flat: dict[str, float] = {
-                k: statistics.mean(vals) for k, vals in metrics.items() if vals
+                k: statistics.mean(vals) for k, vals in nodehash.get(node, {}).items() if vals
             }
-            if not flat:
+            if not flat and not node_problems:
                 continue
+            status, status_detail = _node_status(node_problems)
             result = DBResult(
                 cluster=cfg.cluster_name,
                 testset="nodehwtest",
@@ -706,12 +748,16 @@ def parse_cmd(
                 numprocs=1,
                 ppn=1,
                 numnodes=1,
-                status="PASSED",
+                status=status,
+                status_detail=status_detail,
                 metrics=flat,
             )
             db.store(result)
             stored_count += 1
+            not_passed += status != "PASSED"
         console.print(f"[green]Stored {stored_count} node(s) to {db_path}[/green]")
+        if not_passed:
+            console.print(f"[red]{not_passed} of them stored as ERROR, not PASSED[/red]")
 
     # summary
     console.print(
