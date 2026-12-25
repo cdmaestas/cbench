@@ -457,6 +457,13 @@ cbench nodehwtest parse --ident run1 --store
 
 Output files are named `<node>.node_hw_test.run<NNNN>` in `$CBENCHTEST/nodehwtest/<ident>/`.
 
+`--load-targets` flags a node that is two standard deviations or more from the baseline mean.
+Where every baseline node agreed (pass/fail flags, CPU count), any change above 0.1% is flagged,
+except in how long a test took. A run file with no measurements, or from a run that did not finish, makes
+`parse` exit 1.
+
+The nodes need Perl with its `lib` module (`perl-lib` on EL9) to run `node_hw_test`.
+
 ### Sizing utilities
 
 ```bash

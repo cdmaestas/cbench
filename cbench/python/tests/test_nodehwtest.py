@@ -1,6 +1,9 @@
 """Tests for nodehwtest hw_test parsers and CLI logic."""
 
+import json
 import textwrap
+from pathlib import Path
+
 import pytest
 from cbench.hw_tests import REGISTRY, get_hw_test
 
@@ -268,27 +271,131 @@ def test_npb_parse():
 # memtester
 # ---------------------------------------------------------------------------
 
-MEMTESTER_OUTPUT = textwrap.dedent("""\
-    Elapsed Time: 10.5 minutes
-    Loop 3
-    PASSED all tests
-""").splitlines()
+# As node_hw_test writes it: one memtester per CPU, between begin/end marks. The
+# FAILURE line is memtester 4.3.0's own format.
+MEMTESTER_ONE = """\
+====> process {i}/2 begin
+memtester version 4.3.0 (64-bit)
+got  1024MB (1073741824 bytes), trying mlock ...locked.
+Loop 1/1:
+  Stuck Address       : ok
+  Random Value        : ok
+  Compare XOR         : ok
 
-MEMTESTER_FAIL_OUTPUT = textwrap.dedent("""\
-    Elapsed Time: 5.0 minutes
-    FAILED stuck address test
-""").splitlines()
+Done.
+====> process {i}/2 end
+"""
+MEMTESTER_OUTPUT = (
+    MEMTESTER_ONE.format(i=1) + MEMTESTER_ONE.format(i=2) + "Memtester Elapsed Time: 10.5 minutes\n"
+)
+MEMTESTER_BAD_OUTPUT = MEMTESTER_OUTPUT.replace(
+    "Random Value        : ok",
+    "Random Value        : FAILURE: 0x5a5a5a5a5a5a5a5a != 0x5a5a5a5a5a5a5a5b at offset 0x01f3a2c0.",
+    1,
+)
+
+
+def _memtester(text):
+    return get_hw_test("memtester").parse(text.splitlines())
+
 
 def test_memtester_pass():
-    hw = get_hw_test("memtester")
-    data = hw.parse(MEMTESTER_OUTPUT)
+    data = _memtester(MEMTESTER_OUTPUT)
     assert data["memtester_fail"] == 0
+    assert data["memtester_incomplete"] == 0
+    assert data["memtester_error"] == 0
+    assert data["memtester_loops"] == 1
     assert data["memtester_elapsed_minutes"] == pytest.approx(10.5)
 
-def test_memtester_fail():
-    hw = get_hw_test("memtester")
-    data = hw.parse(MEMTESTER_FAIL_OUTPUT)
-    assert data["memtester_fail"] == 1
+
+def test_memtester_reports_bad_memory():
+    assert _memtester(MEMTESTER_BAD_OUTPUT)["memtester_fail"] == 1
+
+
+def test_memtester_one_killed_process_is_incomplete():
+    data = _memtester(MEMTESTER_OUTPUT.replace("Done.\n", "", 1))
+    assert data["memtester_incomplete"] == 1
+
+
+def test_memtester_without_output_is_incomplete():
+    assert _memtester("")["memtester_incomplete"] == 1
+
+
+def test_memtester_refused_run_is_an_error():
+    data = _memtester("ERROR: memtester.run() we can only lock 64 KB out of 1024 MB required")
+    assert data["memtester_error"] == 1
+    assert data["memtester_incomplete"] == 0
+
+
+# ---------------------------------------------------------------------------
+# comparing against a saved baseline
+# ---------------------------------------------------------------------------
+
+def _write_node(ident_dir, node, cpus=64, mem_kb=263000000, memtester=MEMTESTER_OUTPUT):
+    ident_dir.mkdir(parents=True, exist_ok=True)
+    text = "hdr\n=====<Cbench>==========> ITERATION 1\n=====<Cbench>==========> MODULE cpuinfo\n"
+    text += "bogomips : 5000.00\n" * cpus
+    text += f"=====<Cbench>==========> MODULE meminfo\nMemTotal:       {mem_kb} kB\n"
+    text += f"=====<Cbench>==========> MODULE memtester\n{memtester}=====<Cbench>==========> FINISHED\n"
+    (ident_dir / f"{node}.node_hw_test.run0001").write_text(text)
+
+
+@pytest.fixture
+def baseline(tmp_path):
+    """Eight identical healthy nodes and the targets saved from them."""
+    ident_dir = tmp_path / "nodehwtest" / "run1"
+    for i in range(1, 9):
+        _write_node(ident_dir, f"n{i}")
+    _parse_against(tmp_path, "--characterize", "--save-targets", "base")
+    return ident_dir
+
+
+def _parse_against(cbenchtest, *args):
+    from click.testing import CliRunner
+
+    from cbench.cli.nodehwtest import nodehwtest_group
+
+    result = CliRunner().invoke(
+        nodehwtest_group,
+        ["parse", "--ident", "run1", "--cbenchtest", str(cbenchtest), *args],
+        env={"COLUMNS": "200"},
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_baseline_unchanged_nodes_are_not_outliers(tmp_path, baseline):
+    assert "No outliers detected" in _parse_against(tmp_path, "--load-targets", "base")
+
+
+@pytest.mark.parametrize(
+    ("change", "metric"),
+    [
+        ({"memtester": MEMTESTER_BAD_OUTPUT}, "memtester_fail"),
+        ({"memtester": MEMTESTER_OUTPUT.replace("Done.\n", "", 1)}, "memtester_incomplete"),
+        ({"cpus": 32}, "cpuinfo_num"),
+        ({"mem_kb": 131500000}, "meminfo_mem_total"),
+    ],
+    ids=["bad-memory", "memtester-killed", "lost-cpus", "lost-memory"],
+)
+def test_baseline_flags_a_change_where_all_nodes_agreed(tmp_path, baseline, change, metric):
+    _write_node(baseline, "n4", **change)
+    out = _parse_against(tmp_path, "--load-targets", "base", "--output", "json")
+    rows = json.loads(out[out.index("[\n") : out.rindex("]") + 1])
+    assert {"n4"} == {r["node"] for r in rows}
+    row = next(r for r in rows if r["test"] == metric)
+    assert row["stddev"] == 0
+    assert row["delta_pct"] is None  # there is no spread to express it in
+    table = _parse_against(tmp_path, "--load-targets", "base")
+    assert metric in table and "n/a" in table
+
+
+def test_baseline_ignores_rounding_and_tiny_drift(tmp_path, baseline):
+    _write_node(
+        baseline, "n4", mem_kb=263000004,
+        memtester=MEMTESTER_OUTPUT.replace("10.5 minutes", "10.50004 minutes"),
+    )
+    assert "No outliers detected" in _parse_against(tmp_path, "--load-targets", "base")
 
 
 # ---------------------------------------------------------------------------
@@ -324,19 +431,19 @@ def test_dmidecode_parse():
 # ---------------------------------------------------------------------------
 
 def test_parse_run_file(tmp_path):
-    """Test that _parse_run_file correctly segments CBENCH MARK output."""
+    """Test that _parse_run_file correctly segments Cbench mark output."""
     from cbench.cli.nodehwtest import _parse_run_file
 
     content = textwrap.dedent("""\
         Cbench node_hw_test header line
-        CBENCH MARK: ITERATION 1
-        CBENCH MARK: MODULE meminfo
+        =====<Cbench>==========> ITERATION 1
+        =====<Cbench>==========> MODULE meminfo
         MemTotal:       32768000 kB
-        CBENCH MARK: TIMESTAMP elapsed=0.50 min, something
-        CBENCH MARK: MODULE cpuinfo
+        =====<Cbench>==========> TIMESTAMP elapsed=0.50 min, something
+        =====<Cbench>==========> MODULE cpuinfo
         bogomips : 4000.00
         cpu MHz  : 2000.00
-        CBENCH MARK: TIMESTAMP elapsed=1.00 min, something
+        =====<Cbench>==========> TIMESTAMP elapsed=1.00 min, something
     """)
     run_file = tmp_path / "n001.node_hw_test.run0001"
     run_file.write_text(content)
@@ -393,63 +500,117 @@ def test_expand_pdsh_single():
 # parse --store
 # ---------------------------------------------------------------------------
 
-def test_parse_store_flag(tmp_path, monkeypatch):
-    """parse --store writes node metrics to cbench_results.db."""
-    monkeypatch.setenv("CBENCHTEST", str(tmp_path))
-    ident = "run1"
-    ident_dir = tmp_path / "nodehwtest" / ident
-    ident_dir.mkdir(parents=True)
+def test_parse_store_with_real_metrics(tmp_path):
+    from cbench.db import ResultsDB
 
-    # Write a minimal run file with CBENCH MARK delimiters
-    run_file = ident_dir / "n001.node_hw_test.run0001"
-    run_file.write_text(
-        "CBENCH MARK: MODULE streams\n"
-        "Copy: 10000.0 MB/s\n"
-        "CBENCH MARK: END\n"
+    _real_run(tmp_path, "run1", "zima1", "healthy")
+    result = _parse_real(tmp_path, "run1", "--store")
+    assert result.exit_code == 0, result.output
+    [row] = ResultsDB(tmp_path / "cbench_results.db").query(testset="nodehwtest")
+    assert row["metrics"]["cpuinfo_num"]["value"] == 4
+
+
+# ---------------------------------------------------------------------------
+# real node_hw_test output (fixtures/nodehwtest: zima1, memtester 4.3.0, with only
+# memtester's progress counter removed)
+# ---------------------------------------------------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures" / "nodehwtest"
+MARK = "=====<Cbench>==========>"
+
+
+def _real_run(cbenchtest, ident, node, name, old="", new=""):
+    text = (FIXTURES / f"zima1_{name}.txt").read_text()
+    if old:
+        assert old in text
+        text = text.replace(old, new)
+    ident_dir = cbenchtest / "nodehwtest" / ident
+    ident_dir.mkdir(parents=True, exist_ok=True)
+    path = ident_dir / f"{node}.node_hw_test.run0001"
+    path.write_text(text)
+    return path
+
+
+def _parse_real(cbenchtest, ident, *args):
+    from click.testing import CliRunner
+
+    from cbench.cli.nodehwtest import nodehwtest_group
+
+    return CliRunner().invoke(
+        nodehwtest_group,
+        ["parse", "--ident", ident, "--cbenchtest", str(cbenchtest), *args],
+        env={"COLUMNS": "200"},
     )
 
-    from click.testing import CliRunner
-    from cbench.cli.main import cli
-    runner = CliRunner()
-    result = runner.invoke(cli, [
-        "nodehwtest", "parse",
-        "--ident", ident,
-        "--cbenchtest", str(tmp_path),
-        "--store",
-    ])
-    # May or may not parse metrics depending on the streams hw_test parser,
-    # but the command must complete without error
-    assert result.exit_code == 0, result.output
-    # No assertion on DB existence: the run file may yield no metrics
-    # Just verify no traceback
-    assert "Traceback" not in (result.output or "")
+
+def test_mark_is_the_one_node_hw_test_writes():
+    from cbench.cli.nodehwtest import CBENCH_MARK
+
+    perl = (Path(__file__).parents[2] / "cbench.pl").read_text()
+    assert f'$cbench_mark_prefix = "{CBENCH_MARK}";' in perl
 
 
-def test_parse_store_with_real_metrics(tmp_path, monkeypatch):
-    """parse --store stores metrics when parsed values are available."""
-    monkeypatch.setenv("CBENCHTEST", str(tmp_path))
-    ident = "run1"
-    ident_dir = tmp_path / "nodehwtest" / ident
-    ident_dir.mkdir(parents=True)
+@pytest.mark.parametrize(
+    ("name", "flags"),
+    [("healthy", (0, 0, 0)), ("killed", (0, 1, 0)), ("refused", (0, 0, 1))],
+)
+def test_real_run_file(name, flags):
+    from cbench.cli.nodehwtest import _parse_run_file
 
-    # Manually populate nodehash by writing a run file that the existing
-    # _parse_run_file can read (numeric values after the module header)
-    run_file = ident_dir / "n001.node_hw_test.run0001"
-    run_file.write_text(
-        "CBENCH MARK: MODULE streams\n"
-        "1 2 3\n"
-        "4 5 6\n"
-        "CBENCH MARK: END\n"
-    )
+    numeric, _, _ = _parse_run_file(FIXTURES / f"zima1_{name}.txt")
+    assert numeric["cpuinfo_num"] == [4]
+    assert numeric["meminfo_mem_total"] == [7705324]
+    got = tuple(numeric[f"memtester_{k}"] for k in ("fail", "incomplete", "error"))
+    assert got == tuple([f] for f in flags)
 
-    from click.testing import CliRunner
-    from cbench.cli.main import cli
-    runner = CliRunner()
-    result = runner.invoke(cli, [
-        "nodehwtest", "parse",
-        "--ident", ident,
-        "--cbenchtest", str(tmp_path),
-        "--store",
-    ])
-    assert result.exit_code == 0, result.output
-    assert "Traceback" not in (result.output or "")
+
+def test_module_time_goes_to_the_module_that_ran():
+    from cbench.cli.nodehwtest import _parse_run_file
+
+    numeric, _, _ = _parse_run_file(FIXTURES / "zima1_healthy.txt")
+    assert numeric["memtester_elapsed"] == [pytest.approx(0.3)]
+    assert numeric["meminfo_elapsed"] == [0]
+
+
+def test_longer_memtester_is_not_an_outlier(tmp_path):
+    for node in ("n1", "n2"):
+        _real_run(tmp_path, "run1", node, "healthy")
+    assert _parse_real(tmp_path, "run1", "--characterize", "--save-targets", "b").exit_code == 0
+    _real_run(tmp_path, "run1", "n2", "healthy", "Time: 0.216666666666667", "Time: 0.233333333333333")
+    result = _parse_real(tmp_path, "run1", "--load-targets", "b")
+    assert result.exit_code == 0
+    assert "No outliers detected" in result.output
+
+
+def test_no_measurements_is_an_error_and_saves_nothing(tmp_path):
+    _real_run(tmp_path, "run1", "n1", "healthy", MARK, "SOME OTHER MARK")
+    result = _parse_real(tmp_path, "run1", "--characterize", "--save-targets", "b", "--store")
+    assert result.exit_code == 1
+    assert "no measurements in n1.node_hw_test.run0001" in result.output
+    assert not (tmp_path / "nodehwtest" / "run1" / "b").exists()
+    assert not (tmp_path / "cbench_results.db").exists()
+
+
+def test_no_run_files_is_an_error(tmp_path):
+    (tmp_path / "nodehwtest" / "run1").mkdir(parents=True)
+    assert _parse_real(tmp_path, "run1").exit_code == 1
+
+
+def test_one_unreadable_node_is_named_and_the_rest_are_parsed(tmp_path):
+    _real_run(tmp_path, "run1", "n1", "healthy")
+    _real_run(tmp_path, "run1", "n2", "healthy").write_text("")
+    result = _parse_real(tmp_path, "run1")
+    assert result.exit_code == 1
+    assert "no measurements in n2.node_hw_test.run0001" in result.output
+    assert "parsed 1 files for 1 nodes" in result.output
+
+
+@pytest.mark.parametrize("end", ["", f"{MARK} TERMINATED by SIGINT\n"], ids=["crashed", "interrupted"])
+def test_unfinished_run_is_an_error(tmp_path, end):
+    """What node_hw_test leaves behind when memtester is not installed: no memtester
+    result to compare, so nothing else would show that the memory was not tested."""
+    path = _real_run(tmp_path, "run1", "n1", "healthy")
+    path.write_text(path.read_text().split("====> process 1/4 begin")[0] + end)
+    result = _parse_real(tmp_path, "run1")
+    assert result.exit_code == 1
+    assert "n1.node_hw_test.run0001 did not finish" in result.output

@@ -25,7 +25,16 @@ from cbench.hw_tests import REGISTRY, get_hw_test
 
 console = Console()
 
-CBENCH_MARK = "CBENCH MARK:"
+# What node_hw_test writes: $cbench_mark_prefix in cbench.pl.
+CBENCH_MARK = "=====<Cbench>==========>"
+
+# How long a test took, not how the node did. These come in steps of a second or
+# more, so the baseline nodes often agree exactly and a healthy node does not.
+_DURATION_METRICS = {f"{name}_elapsed" for name in REGISTRY} | {
+    "memtester_elapsed_minutes",
+    "stress_cpu_minutes",
+    "stress_disk_minutes",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +72,7 @@ def _parse_run_file(path: Path) -> tuple[dict[str, list[float]], dict[str, str],
     linegrab = False
     buf: list[str] = []
     current_module = ""
-    last_module = ""
+    timed_module = ""  # the module that was starting at the last timestamp
     last_elapsed = 0.0
     timestamp_count = 0
 
@@ -83,7 +92,6 @@ def _parse_run_file(path: Path) -> tuple[dict[str, list[float]], dict[str, str],
             elif "MODULE" in line:
                 m = re.search(r"MODULE\s+(\S+)", line)
                 if m:
-                    last_module = current_module
                     current_module = m.group(1)
 
             elif "TIMESTAMP" in line:
@@ -95,9 +103,9 @@ def _parse_run_file(path: Path) -> tuple[dict[str, list[float]], dict[str, str],
                     timestamp_count += 1
                     if timestamp_count > 1:
                         elapsed_times.append(delta)
-                        mod = last_module if last_module else current_module
-                        key = f"{mod}_elapsed"
-                        numeric.setdefault(key, []).append(delta)
+                        if timed_module:
+                            numeric.setdefault(f"{timed_module}_elapsed", []).append(delta)
+                    timed_module = current_module
 
         elif in_header:
             continue
@@ -139,6 +147,27 @@ def _dispatch(
                 numeric.setdefault(k, []).append(float(v))
             except (TypeError, ValueError):
                 strings[k] = str(v)
+
+
+# Target files hold four decimals, so a mean read back can be off by this much, and
+# a stddev that reads 0.0000 can have been this large.
+_TARGET_ROUNDING = 0.00015
+# Where every target node agreed, ignore a drift below 0.1%: a kernel update moves
+# MemTotal by a few kB. A lost DIMM or CPU is far larger.
+_IDENTICAL_TOLERANCE = 0.001
+
+
+def _finished(path: Path) -> bool:
+    """node_hw_test ends every complete run with a FINISHED mark. A crash (say, a
+    missing test binary) or an interrupt skips the tests that were still to come."""
+    return f"{CBENCH_MARK} FINISHED" in path.read_text(errors="replace")
+
+
+def _report_bad_runs(unread: list[Path], unfinished: list[Path]) -> None:
+    for f in unread:
+        console.print(f"[red]ERROR: no measurements in {f.name}; its node was not checked[/red]")
+    for f in unfinished:
+        console.print(f"[red]ERROR: {f.name} did not finish; its later tests were not checked[/red]")
 
 
 def _load_targets(target_file: Path) -> dict[str, dict[str, float]]:
@@ -486,6 +515,8 @@ def parse_cmd(
     # nodehash: node → {metric: [values]}
     nodehash: dict[str, dict[str, list]] = {}
     node_iterations: dict[str, int] = {}
+    unread: list[Path] = []  # run files that held no measurement
+    unfinished: list[Path] = []
     total_files = 0
     total_iterations = 0
 
@@ -501,7 +532,12 @@ def parse_cmd(
 
         for run_id in run_ids:
             f = runs[run_id]
-            numeric, _strings, _elapsed = _parse_run_file(f)
+            numeric, strings, _elapsed = _parse_run_file(f)
+            if not strings and not numeric.keys() - _DURATION_METRICS:
+                unread.append(f)
+                continue
+            if not _finished(f):
+                unfinished.append(f)
 
             # filter by test_class if requested
             if test_class:
@@ -525,6 +561,12 @@ def parse_cmd(
             total_iterations += 1
 
         node_iterations[node] = len(run_ids)
+
+    # Stop before a baseline is saved from nothing.
+    if not total_files:
+        _report_bad_runs(unread, unfinished)
+        console.print(f"[red]ERROR: no measurements found in {ident_dir}[/red]")
+        raise SystemExit(1)
 
     # -- characterize OR load targets --
     targets: dict[str, dict[str, float]] = {}
@@ -584,8 +626,11 @@ def parse_cmd(
 
     # -- flag outliers --
     if not no_errors and targets:
-        console.print("\n[bold red]Nodes with tests exceeding two standard deviations (95%):[/bold red]")
-        outliers: list[tuple[str, str, float, float, float, float, float, int]] = []
+        console.print(
+            "\n[bold red]Nodes with tests exceeding two standard deviations (95%), "
+            "or differing where all target nodes agreed:[/bold red]"
+        )
+        outliers: list[tuple[str, str, float, float, float, float | None, float, int]] = []
 
         for node in sorted(nodehash):
             for k, vals in sorted(nodehash[node].items()):
@@ -594,9 +639,13 @@ def parse_cmd(
                 val = statistics.mean(vals)
                 t = targets[k]
                 delta = abs(val - t["mean"])
-                if delta == 0:
-                    continue
                 if t["stddev"] == 0:
+                    if k in _DURATION_METRICS:
+                        continue
+                    # Every baseline node agreed: a pass/fail flag, a CPU count.
+                    # Any real change is news, but there is no spread to divide by.
+                    if delta > max(_TARGET_ROUNDING, abs(t["mean"]) * _IDENTICAL_TOLERANCE):
+                        outliers.append((node, k, val, t["mean"], delta, None, 0.0, len(vals)))
                     continue
                 if delta >= 2 * t["stddev"]:
                     pct = (delta / t["stddev"]) * 100
@@ -615,7 +664,7 @@ def parse_cmd(
                     tbl.add_row(
                         node, k,
                         f"{actual:.4f}", f"{good:.4f}",
-                        f"{pct:.1f}%", f"{stddev:.4f}",
+                        "n/a" if pct is None else f"{pct:.1f}%", f"{stddev:.4f}",
                     )
                 console.print(tbl)
             else:
@@ -669,3 +718,6 @@ def parse_cmd(
         f"\n[green]Summary:[/green] parsed {total_files} files "
         f"for {len(nodehash)} nodes"
     )
+    if unread or unfinished:
+        _report_bad_runs(unread, unfinished)
+        raise SystemExit(1)
