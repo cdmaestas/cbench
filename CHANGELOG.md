@@ -259,6 +259,14 @@ numbers. (Each is described under *Changed*.)
   `tree_remove`; bonnie++ results include an `instances` count.
 
 ### Fixed
+- **`nodehwtest parse` read nothing from real `node_hw_test` output** and still reported
+  "parsed N files" and saved an empty baseline, so no node was ever flagged. It looked for
+  `CBENCH MARK:`, which nothing writes. It now reads the real marker, and a run file with no
+  measurements is an error (exit 1) that names the file. **Parse earlier runs again, and save
+  new baselines.**
+- `nodehwtest parse` gave each module's running time to the wrong module when it was the last
+  one in the run.
+- memtester 4.3.0 did not build with GCC 10 or later (EL9, Ubuntu 22.04).
 - **`nodehwtest`: bad memory was reported as `memtester_fail=0`.** The parser looked for
   `FAILED`, but memtester prints `FAILURE`. A memtester that was killed now counts as
   `memtester_incomplete`, and one that could not start (memlock limit) as the new
@@ -266,7 +274,7 @@ numbers. (Each is described under *Changed*.)
 - **`nodehwtest parse --load-targets` never checked a metric that was identical on every
   baseline node**, which includes every pass/fail flag and the CPU count. Any change above
   0.1% is now flagged; its Delta% shows `n/a` (`null` in JSON) because there is no spread
-  to compare with. Save a new baseline to include `memtester_error`.
+  to compare with. How long a test took is exempt. Save a new baseline to include `memtester_error`.
 - **The installed `cbench` command printed nothing.** `/usr/bin/cbench` ran
   `python3 -m cbench.cli.main`, a module with no `__main__` guard, so every package exited 0 without
   running the CLI. It runs `python3 -m cbench` now, and the test suite runs the wrapper's target.

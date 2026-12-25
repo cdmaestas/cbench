@@ -2,6 +2,8 @@
 
 import json
 import textwrap
+from pathlib import Path
+
 import pytest
 from cbench.hw_tests import REGISTRY, get_hw_test
 
@@ -331,10 +333,10 @@ def test_memtester_refused_run_is_an_error():
 
 def _write_node(ident_dir, node, cpus=64, mem_kb=263000000, memtester=MEMTESTER_OUTPUT):
     ident_dir.mkdir(parents=True, exist_ok=True)
-    text = "hdr\nCBENCH MARK: ITERATION 1\nCBENCH MARK: MODULE cpuinfo\n"
+    text = "hdr\n=====<Cbench>==========> ITERATION 1\n=====<Cbench>==========> MODULE cpuinfo\n"
     text += "bogomips : 5000.00\n" * cpus
-    text += f"CBENCH MARK: MODULE meminfo\nMemTotal:       {mem_kb} kB\n"
-    text += f"CBENCH MARK: MODULE memtester\n{memtester}"
+    text += f"=====<Cbench>==========> MODULE meminfo\nMemTotal:       {mem_kb} kB\n"
+    text += f"=====<Cbench>==========> MODULE memtester\n{memtester}"
     (ident_dir / f"{node}.node_hw_test.run0001").write_text(text)
 
 
@@ -429,19 +431,19 @@ def test_dmidecode_parse():
 # ---------------------------------------------------------------------------
 
 def test_parse_run_file(tmp_path):
-    """Test that _parse_run_file correctly segments CBENCH MARK output."""
+    """Test that _parse_run_file correctly segments Cbench mark output."""
     from cbench.cli.nodehwtest import _parse_run_file
 
     content = textwrap.dedent("""\
         Cbench node_hw_test header line
-        CBENCH MARK: ITERATION 1
-        CBENCH MARK: MODULE meminfo
+        =====<Cbench>==========> ITERATION 1
+        =====<Cbench>==========> MODULE meminfo
         MemTotal:       32768000 kB
-        CBENCH MARK: TIMESTAMP elapsed=0.50 min, something
-        CBENCH MARK: MODULE cpuinfo
+        =====<Cbench>==========> TIMESTAMP elapsed=0.50 min, something
+        =====<Cbench>==========> MODULE cpuinfo
         bogomips : 4000.00
         cpu MHz  : 2000.00
-        CBENCH MARK: TIMESTAMP elapsed=1.00 min, something
+        =====<Cbench>==========> TIMESTAMP elapsed=1.00 min, something
     """)
     run_file = tmp_path / "n001.node_hw_test.run0001"
     run_file.write_text(content)
@@ -498,63 +500,106 @@ def test_expand_pdsh_single():
 # parse --store
 # ---------------------------------------------------------------------------
 
-def test_parse_store_flag(tmp_path, monkeypatch):
-    """parse --store writes node metrics to cbench_results.db."""
-    monkeypatch.setenv("CBENCHTEST", str(tmp_path))
-    ident = "run1"
-    ident_dir = tmp_path / "nodehwtest" / ident
-    ident_dir.mkdir(parents=True)
+def test_parse_store_with_real_metrics(tmp_path):
+    from cbench.db import ResultsDB
 
-    # Write a minimal run file with CBENCH MARK delimiters
-    run_file = ident_dir / "n001.node_hw_test.run0001"
-    run_file.write_text(
-        "CBENCH MARK: MODULE streams\n"
-        "Copy: 10000.0 MB/s\n"
-        "CBENCH MARK: END\n"
+    _real_run(tmp_path, "run1", "zima1", "healthy")
+    result = _parse_real(tmp_path, "run1", "--store")
+    assert result.exit_code == 0, result.output
+    [row] = ResultsDB(tmp_path / "cbench_results.db").query(testset="nodehwtest")
+    assert row["metrics"]["cpuinfo_num"]["value"] == 4
+
+
+# ---------------------------------------------------------------------------
+# real node_hw_test output (fixtures/nodehwtest: zima1, memtester 4.3.0, with only
+# memtester's progress counter removed)
+# ---------------------------------------------------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures" / "nodehwtest"
+MARK = "=====<Cbench>==========>"
+
+
+def _real_run(cbenchtest, ident, node, name, old="", new=""):
+    text = (FIXTURES / f"zima1_{name}.txt").read_text()
+    if old:
+        assert old in text
+        text = text.replace(old, new)
+    ident_dir = cbenchtest / "nodehwtest" / ident
+    ident_dir.mkdir(parents=True, exist_ok=True)
+    path = ident_dir / f"{node}.node_hw_test.run0001"
+    path.write_text(text)
+    return path
+
+
+def _parse_real(cbenchtest, ident, *args):
+    from click.testing import CliRunner
+
+    from cbench.cli.nodehwtest import nodehwtest_group
+
+    return CliRunner().invoke(
+        nodehwtest_group,
+        ["parse", "--ident", ident, "--cbenchtest", str(cbenchtest), *args],
+        env={"COLUMNS": "200"},
     )
 
-    from click.testing import CliRunner
-    from cbench.cli.main import cli
-    runner = CliRunner()
-    result = runner.invoke(cli, [
-        "nodehwtest", "parse",
-        "--ident", ident,
-        "--cbenchtest", str(tmp_path),
-        "--store",
-    ])
-    # May or may not parse metrics depending on the streams hw_test parser,
-    # but the command must complete without error
-    assert result.exit_code == 0, result.output
-    # No assertion on DB existence: the run file may yield no metrics
-    # Just verify no traceback
-    assert "Traceback" not in (result.output or "")
+
+def test_mark_is_the_one_node_hw_test_writes():
+    from cbench.cli.nodehwtest import CBENCH_MARK
+
+    perl = (Path(__file__).parents[2] / "cbench.pl").read_text()
+    assert f'$cbench_mark_prefix = "{CBENCH_MARK}";' in perl
 
 
-def test_parse_store_with_real_metrics(tmp_path, monkeypatch):
-    """parse --store stores metrics when parsed values are available."""
-    monkeypatch.setenv("CBENCHTEST", str(tmp_path))
-    ident = "run1"
-    ident_dir = tmp_path / "nodehwtest" / ident
-    ident_dir.mkdir(parents=True)
+@pytest.mark.parametrize(
+    ("name", "flags"),
+    [("healthy", (0, 0, 0)), ("killed", (0, 1, 0)), ("refused", (0, 0, 1))],
+)
+def test_real_run_file(name, flags):
+    from cbench.cli.nodehwtest import _parse_run_file
 
-    # Manually populate nodehash by writing a run file that the existing
-    # _parse_run_file can read (numeric values after the module header)
-    run_file = ident_dir / "n001.node_hw_test.run0001"
-    run_file.write_text(
-        "CBENCH MARK: MODULE streams\n"
-        "1 2 3\n"
-        "4 5 6\n"
-        "CBENCH MARK: END\n"
-    )
+    numeric, _, _ = _parse_run_file(FIXTURES / f"zima1_{name}.txt")
+    assert numeric["cpuinfo_num"] == [4]
+    assert numeric["meminfo_mem_total"] == [7705324]
+    got = tuple(numeric[f"memtester_{k}"] for k in ("fail", "incomplete", "error"))
+    assert got == tuple([f] for f in flags)
 
-    from click.testing import CliRunner
-    from cbench.cli.main import cli
-    runner = CliRunner()
-    result = runner.invoke(cli, [
-        "nodehwtest", "parse",
-        "--ident", ident,
-        "--cbenchtest", str(tmp_path),
-        "--store",
-    ])
-    assert result.exit_code == 0, result.output
-    assert "Traceback" not in (result.output or "")
+
+def test_module_time_goes_to_the_module_that_ran():
+    from cbench.cli.nodehwtest import _parse_run_file
+
+    numeric, _, _ = _parse_run_file(FIXTURES / "zima1_healthy.txt")
+    assert numeric["memtester_elapsed"] == [pytest.approx(0.3)]
+    assert numeric["meminfo_elapsed"] == [0]
+
+
+def test_longer_memtester_is_not_an_outlier(tmp_path):
+    for node in ("n1", "n2"):
+        _real_run(tmp_path, "run1", node, "healthy")
+    assert _parse_real(tmp_path, "run1", "--characterize", "--save-targets", "b").exit_code == 0
+    _real_run(tmp_path, "run1", "n2", "healthy", "Time: 0.216666666666667", "Time: 0.233333333333333")
+    result = _parse_real(tmp_path, "run1", "--load-targets", "b")
+    assert result.exit_code == 0
+    assert "No outliers detected" in result.output
+
+
+def test_no_measurements_is_an_error_and_saves_nothing(tmp_path):
+    _real_run(tmp_path, "run1", "n1", "healthy", MARK, "SOME OTHER MARK")
+    result = _parse_real(tmp_path, "run1", "--characterize", "--save-targets", "b", "--store")
+    assert result.exit_code == 1
+    assert "no measurements in n1.node_hw_test.run0001" in result.output
+    assert not (tmp_path / "nodehwtest" / "run1" / "b").exists()
+    assert not (tmp_path / "cbench_results.db").exists()
+
+
+def test_no_run_files_is_an_error(tmp_path):
+    (tmp_path / "nodehwtest" / "run1").mkdir(parents=True)
+    assert _parse_real(tmp_path, "run1").exit_code == 1
+
+
+def test_one_unreadable_node_is_named_and_the_rest_are_parsed(tmp_path):
+    _real_run(tmp_path, "run1", "n1", "healthy")
+    _real_run(tmp_path, "run1", "n2", "healthy").write_text("")
+    result = _parse_real(tmp_path, "run1")
+    assert result.exit_code == 1
+    assert "no measurements in n2.node_hw_test.run0001" in result.output
+    assert "parsed 1 files for 1 nodes" in result.output

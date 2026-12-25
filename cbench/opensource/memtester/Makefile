@@ -17,6 +17,8 @@ $(TAR):
 
 $(SRC): $(TAR)
 	$(call untar-src,$(TAR))
+	# 4.3.0 defines globals in a header, which GCC 10 and later refuse to link
+	sed -i.orig '1s/$$/ -fcommon/' $@/conf-cc
 	ln -sf $@ src
 	@[ -d $@ ] && touch $@
 
