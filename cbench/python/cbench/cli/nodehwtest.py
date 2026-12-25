@@ -157,9 +157,17 @@ _TARGET_ROUNDING = 0.00015
 _IDENTICAL_TOLERANCE = 0.001
 
 
-def _report_unread(files: list[Path]) -> None:
-    for f in files:
+def _finished(path: Path) -> bool:
+    """node_hw_test ends every complete run with a FINISHED mark. A crash (say, a
+    missing test binary) or an interrupt skips the tests that were still to come."""
+    return f"{CBENCH_MARK} FINISHED" in path.read_text(errors="replace")
+
+
+def _report_bad_runs(unread: list[Path], unfinished: list[Path]) -> None:
+    for f in unread:
         console.print(f"[red]ERROR: no measurements in {f.name}; its node was not checked[/red]")
+    for f in unfinished:
+        console.print(f"[red]ERROR: {f.name} did not finish; its later tests were not checked[/red]")
 
 
 def _load_targets(target_file: Path) -> dict[str, dict[str, float]]:
@@ -508,6 +516,7 @@ def parse_cmd(
     nodehash: dict[str, dict[str, list]] = {}
     node_iterations: dict[str, int] = {}
     unread: list[Path] = []  # run files that held no measurement
+    unfinished: list[Path] = []
     total_files = 0
     total_iterations = 0
 
@@ -527,6 +536,8 @@ def parse_cmd(
             if not strings and not numeric.keys() - _DURATION_METRICS:
                 unread.append(f)
                 continue
+            if not _finished(f):
+                unfinished.append(f)
 
             # filter by test_class if requested
             if test_class:
@@ -553,7 +564,7 @@ def parse_cmd(
 
     # Stop before a baseline is saved from nothing.
     if not total_files:
-        _report_unread(unread)
+        _report_bad_runs(unread, unfinished)
         console.print(f"[red]ERROR: no measurements found in {ident_dir}[/red]")
         raise SystemExit(1)
 
@@ -707,6 +718,6 @@ def parse_cmd(
         f"\n[green]Summary:[/green] parsed {total_files} files "
         f"for {len(nodehash)} nodes"
     )
-    if unread:
-        _report_unread(unread)
+    if unread or unfinished:
+        _report_bad_runs(unread, unfinished)
         raise SystemExit(1)

@@ -336,7 +336,7 @@ def _write_node(ident_dir, node, cpus=64, mem_kb=263000000, memtester=MEMTESTER_
     text = "hdr\n=====<Cbench>==========> ITERATION 1\n=====<Cbench>==========> MODULE cpuinfo\n"
     text += "bogomips : 5000.00\n" * cpus
     text += f"=====<Cbench>==========> MODULE meminfo\nMemTotal:       {mem_kb} kB\n"
-    text += f"=====<Cbench>==========> MODULE memtester\n{memtester}"
+    text += f"=====<Cbench>==========> MODULE memtester\n{memtester}=====<Cbench>==========> FINISHED\n"
     (ident_dir / f"{node}.node_hw_test.run0001").write_text(text)
 
 
@@ -603,3 +603,14 @@ def test_one_unreadable_node_is_named_and_the_rest_are_parsed(tmp_path):
     assert result.exit_code == 1
     assert "no measurements in n2.node_hw_test.run0001" in result.output
     assert "parsed 1 files for 1 nodes" in result.output
+
+
+@pytest.mark.parametrize("end", ["", f"{MARK} TERMINATED by SIGINT\n"], ids=["crashed", "interrupted"])
+def test_unfinished_run_is_an_error(tmp_path, end):
+    """What node_hw_test leaves behind when memtester is not installed: no memtester
+    result to compare, so nothing else would show that the memory was not tested."""
+    path = _real_run(tmp_path, "run1", "n1", "healthy")
+    path.write_text(path.read_text().split("====> process 1/4 begin")[0] + end)
+    result = _parse_real(tmp_path, "run1")
+    assert result.exit_code == 1
+    assert "n1.node_hw_test.run0001 did not finish" in result.output

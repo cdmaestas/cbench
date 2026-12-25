@@ -262,7 +262,7 @@ numbers. (Each is described under *Changed*.)
 - **`nodehwtest parse` read nothing from real `node_hw_test` output** and still reported
   "parsed N files" and saved an empty baseline, so no node was ever flagged. It looked for
   `CBENCH MARK:`, which nothing writes. It now reads the real marker, and a run file with no
-  measurements is an error (exit 1) that names the file. **Parse earlier runs again, and save
+  measurements, or from a run that did not finish, is an error (exit 1) that names the file. **Parse earlier runs again, and save
   new baselines.**
 - `nodehwtest parse` gave each module's running time to the wrong module when it was the last
   one in the run.
