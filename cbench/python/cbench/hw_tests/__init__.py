@@ -8,6 +8,7 @@ Each module exposes an HwTest subclass with:
 
 from __future__ import annotations
 
+import re
 from typing import ClassVar
 
 REGISTRY: dict[str, type[HwTest]] = {}
@@ -24,6 +25,27 @@ class HwTest:
 
     def parse(self, lines: list[str]) -> dict[str, float | str]:
         return {}
+
+
+def per_cpu_runs(lines: list[str]) -> list[list[list[str]]]:
+    """Split what run_process_per_cpu in cbench.pl wrote: for each time the test was
+    started, the output of each CPU's process.
+
+    A process that printed nothing gets no "process i/N" marks at all, so only N shows
+    that it is missing. It is an empty list here.
+    """
+    runs: list[list[list[str]]] = []
+    cpu = 0
+    for line in lines:
+        m = re.search(r"====> process (\d+)/(\d+) (begin|end)", line)
+        if m is None:
+            if cpu:
+                runs[-1][cpu - 1].append(line)
+        elif m.group(3) == "begin":
+            previous, cpu, total = cpu, int(m.group(1)), int(m.group(2))
+            if cpu <= previous or not runs or len(runs[-1]) != total:
+                runs.append([[] for _ in range(total)])
+    return runs
 
 
 # Import all modules so they register themselves.

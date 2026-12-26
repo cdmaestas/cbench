@@ -130,7 +130,10 @@ def test_ctcs_memtst_fail():
 
 _FPCK_PASS = textwrap.dedent("""\
     ====> process 1/1 begin
-    All checks OK
+     test 1 PASS
+     test 2 PASS
+     test 3 PASS
+     test 4 PASS
     ====> process 1/1 end
 """).splitlines()
 
@@ -172,8 +175,9 @@ def test_ibport_fail():
 
 def test_ibport_no_result():
     hw = get_hw_test("ibport")
-    data = hw.parse(["no diagnostic output"])
-    assert data == {}
+    assert hw.parse(["no diagnostic output"]) == {"ibport_incomplete": 1}
+    # what the module prints on every iteration after the first
+    assert hw.parse(["STATUS: ibport already run once...skipping"]) == {}
 
 
 # ---------------------------------------------------------------------------

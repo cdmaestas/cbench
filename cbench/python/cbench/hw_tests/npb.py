@@ -13,6 +13,7 @@ class NpbHwTest(HwTest):
         test = None
         mops_tmp = None
         error = 0
+        started = verified = 0
 
         for line in lines:
             m = re.match(r"====> (\S+)", line)
@@ -22,6 +23,7 @@ class NpbHwTest(HwTest):
                     data[test] = mops_tmp
                 test = f"{self.name}_{m.group(1).replace('.', '')}"
                 mops_tmp = None
+                started += m.group(1) != "endofnpb"
 
             m = re.search(r"Mop/s total\s+=\s+([\d.]+)", line)
             if m:
@@ -29,6 +31,7 @@ class NpbHwTest(HwTest):
 
             m = re.search(r"Verification\s+=\s+(\S+)", line)
             if m:
+                verified += 1
                 status = m.group(1).upper()
                 if status != "SUCCESSFUL":
                     error = 1
@@ -38,4 +41,6 @@ class NpbHwTest(HwTest):
             data[test] = mops_tmp
 
         data[f"{self.name}_error"] = error
+        # Every benchmark that ran to its end prints a verdict, and one has to have run.
+        data[f"{self.name}_incomplete"] = int(verified < max(started, 1))
         return data

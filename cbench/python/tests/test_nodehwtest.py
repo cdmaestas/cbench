@@ -706,6 +706,7 @@ def test_store_with_class_keeps_a_failure_outside_it(tmp_path):
         ("cpuinfo", "bogomips : 4000.00", "PASSED"),
         ("stress_cpu", "stress: info: [1] successful run completed in 5s", "PASSED"),
         ("npb", "Verification = SUCCESSFUL", "PASSED"),
+        ("ibport", "STATUS: ibport already run once...skipping", "PASSED"),
     ],
 )
 def test_every_parsers_flags_set_the_status(module, output, status):
@@ -714,6 +715,163 @@ def test_every_parsers_flags_set_the_status(module, output, status):
     numeric: dict = {}
     _dispatch(module, output.split("\n"), numeric, {})
     assert _node_status(_flag_problems(numeric))[0] == status
+
+
+# What each test writes when it runs to its end: the formats are those of the programs'
+# own printf calls and of the hw_test Perl modules.
+_FPCK_CPU = "\n".join(f" test {k} PASS" for k in range(1, 5))
+_CTCS_CPU = "Ceiling: 1024K\nAttempting: 1024K\nTesting: 262144 integers, 1024K\n OK."
+
+
+def _per_cpu(*outputs):
+    """run_process_per_cpu's format. None: a process that printed nothing gets no marks."""
+    n = len(outputs)
+    return "\n".join(
+        f"====> process {i}/{n} begin\n{out}\n====> process {i}/{n} end"
+        for i, out in enumerate(outputs, start=1) if out is not None
+    )
+
+
+COMPLETE = {
+    "npb": (
+        "====> ep.B , Thu Dec 24 10:00:00 MST 2026\n Mop/s total     =   50.12\n Verification    =   SUCCESSFUL\n"
+        "====> cg.B , Thu Dec 24 10:01:00 MST 2026\n Mop/s total     =  900.50\n Verification    =   SUCCESSFUL\n"
+        "====> endofnpb"
+    ),
+    "xhpl2": (
+        "====> 4ppn\n"
+        "T/V                N    NB     P     Q               Time                 Gflops\n"
+        "--------------------------------------------------------------------------------\n"
+        "WR11C2R4       16384   512     2     2              12.34              3.210e+02\n"
+        "--------------------------------------------------------------------------------\n"
+        "||Ax-b||_oo/(eps*(||A||_oo*||x||_oo+||b||_oo)*N)=        0.0023498 ...... PASSED\n"
+        "Finished      1 tests with the following results:\n"
+        "              1 tests completed and passed residual checks,"
+    ),
+    "nodeperf": "\n".join([
+        "====> NORMAL nodeperf2-nompi",
+        "(0 of 1): NN lda=15000 ldb= 192 ldc=15000 0 0 0 30123.456 mem=1024 MB  n1",
+        "Number of errors found=0 Total Error detected=0",
+    ] * 2 + ["====> endofnodeperf"]),
+    "fpck": "\n".join([_per_cpu(_FPCK_CPU, _FPCK_CPU)] * 2),
+    "ctcs_memtst": "\n".join([_per_cpu(_CTCS_CPU, _CTCS_CPU)] * 2),
+    "ibport": "STATUS: IB port was UP/UP in initial check\nRESULT: PASSED",
+}
+
+
+def _module_status(module, output):
+    from cbench.cli.nodehwtest import _dispatch, _flag_problems, _node_status
+
+    numeric: dict = {}
+    _dispatch(module, output.split("\n"), numeric, {})
+    return _node_status(_flag_problems(numeric))
+
+
+@pytest.mark.parametrize("module", COMPLETE)
+def test_a_complete_run_has_no_problem(module):
+    assert _module_status(module, COMPLETE[module]) == ("PASSED", "")
+
+
+@pytest.mark.parametrize(
+    ("module", "output"),
+    [
+        *((module, "sh: command not found") for module in COMPLETE),
+        ("npb", "====> endofnpb"),  # no binaries installed
+        ("npb", COMPLETE["npb"].replace(" Verification    =   SUCCESSFUL\n", "", 1)),
+        ("xhpl2", COMPLETE["xhpl2"].split("Finished")[0]),
+        ("xhpl2", "====> 4ppn\nFinished      0 tests with the following results:"),
+        ("nodeperf", "====> NORMAL nodeperf2-nompi\n====> endofnodeperf"),
+        ("nodeperf", COMPLETE["nodeperf"].replace("(0 of 1)", "killed", 1)),
+        ("fpck", _per_cpu(_FPCK_CPU, "Allocating 1024 bytes")),
+        ("fpck", _per_cpu(None, _FPCK_CPU)),
+        ("fpck", _per_cpu(_FPCK_CPU, None)),
+        ("fpck", _per_cpu(_FPCK_CPU, None) + "\n" + _per_cpu(_FPCK_CPU, _FPCK_CPU)),
+        ("ctcs_memtst", _per_cpu(_CTCS_CPU, "Error: usage")),
+        ("ctcs_memtst", _per_cpu(None, _CTCS_CPU)),
+        ("ctcs_memtst", _per_cpu(_CTCS_CPU, None)),
+        ("ibport", "STATUS: IB port was UP/UP in initial check"),
+    ],
+)
+def test_a_test_that_did_not_finish_is_incomplete(module, output):
+    assert _module_status(module, output) == ("ERROR(INCOMPLETE)", f"{module}_incomplete")
+
+
+@pytest.mark.parametrize(
+    ("module", "output", "metric"),
+    [
+        ("fpck", _per_cpu(" test 1 FAIL at offset 3", None), "fpck_fail"),
+        ("ctcs_memtst", _per_cpu("Failure Context: ", None), "ctcs_memtst_fail"),
+    ],
+)
+def test_a_fault_counts_when_the_last_cpu_printed_nothing(module, output, metric):
+    assert get_hw_test(module).parse(output.split("\n"))[metric] == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "error"),
+    [
+        ("Number of errors found=0 Total Error detected=1e-12", 0),
+        ("Number of errors found=3 Total Error detected=0.5", 1),
+        ("0: Error at C(1,2): Act=1 Comp=2 Err=1 Tot=1", 1),
+    ],
+)
+def test_nodeperf_error_is_not_set_by_a_good_run(line, error):
+    assert get_hw_test("nodeperf").parse([line])["nodeperf_error"] == error
+
+
+def _add_module(path, module, output=""):
+    """Append a module to a run file, before its FINISHED mark."""
+    text = path.read_text()
+    section = f"{MARK} MODULE {module}\n{MARK} TIMESTAMP elapsed=0.5 min, now\n{output}"
+    path.write_text(text.replace(f"{MARK} FINISHED", f"{section}{MARK} FINISHED"))
+
+
+@pytest.mark.parametrize("module", COMPLETE)
+def test_a_test_that_wrote_nothing_is_stored_as_incomplete(tmp_path, module):
+    """xhpl2 writes nothing to the run file when it finds no mpirun."""
+    _add_module(_real_run(tmp_path, "run1", "n1", "healthy"), module)
+    result = _parse_real(tmp_path, "run1", "--store")
+    assert f"n1: {module}_incomplete ERROR(INCOMPLETE)" in result.output
+    row = _stored(tmp_path)["n1"]
+    assert (row["status"], row["status_detail"]) == ("ERROR(INCOMPLETE)", f"{module}_incomplete")
+    assert {k for k in row["metrics"] if k.startswith(module)} == {f"{module}_incomplete", f"{module}_elapsed"}
+
+
+def test_a_silent_test_followed_by_another_is_noticed(tmp_path):
+    """The next module's mark, not only the end of the run, ends a silent test."""
+    from cbench.cli.nodehwtest import _parse_run_file
+
+    numeric, _, _ = _parse_run_file(_real_run(
+        tmp_path, "run1", "n1", "healthy",
+        f"{MARK} MODULE meminfo", f"{MARK} MODULE xhpl2\n{MARK} MODULE meminfo"))
+    assert numeric["xhpl2_incomplete"] == [1]
+    assert numeric["meminfo_mem_total"] == [7705324]
+    assert "xhpl2_gflops" not in numeric  # a 0 would pull a baseline's mean down
+
+
+def test_a_dry_run_has_no_measurements(tmp_path):
+    path = _real_run(tmp_path, "run1", "n1", "healthy")
+    path.write_text("".join(ln for ln in path.read_text().splitlines(True) if MARK in ln))
+    result = _parse_real(tmp_path, "run1")
+    assert result.exit_code == 1
+    assert "no measurements in n1.node_hw_test.run0001" in result.output
+
+
+def test_a_problem_the_baseline_cannot_show_is_printed(tmp_path):
+    # The baseline has no xhpl2_incomplete: it was saved before the flag existed.
+    for node in ("n1", "n2"):
+        _real_run(tmp_path, "run1", node, "healthy")
+    _parse_real(tmp_path, "run1", "--characterize", "--save-targets", "old")
+    _add_module(tmp_path / "nodehwtest" / "run1" / "n2.node_hw_test.run0001", "xhpl2")
+    out = _parse_real(tmp_path, "run1", "--load-targets", "old").output
+    assert "n2: xhpl2_incomplete ERROR(INCOMPLETE)" in out
+    assert "n1: " not in out
+
+    # Every baseline node had the problem, so no node differs from it.
+    _add_module(tmp_path / "nodehwtest" / "run1" / "n1.node_hw_test.run0001", "xhpl2")
+    _parse_real(tmp_path, "run1", "--characterize", "--save-targets", "bad")
+    out = _parse_real(tmp_path, "run1", "--load-targets", "bad").output
+    assert "n1: xhpl2_incomplete" in out and "n2: xhpl2_incomplete" in out
 
 
 def test_status_is_the_worst_problem_and_the_detail_names_them_all():
