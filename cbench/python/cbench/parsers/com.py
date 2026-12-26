@@ -13,6 +13,7 @@ class ComParser(BenchmarkParser):
         com_version = "orig"
         current_table: str = ""
         metrics: dict[str, float] = {}
+        summaries = 0
 
         for line in stdout.splitlines():
             if "CBENCH NOTICE" in line:
@@ -38,9 +39,17 @@ class ComParser(BenchmarkParser):
                 if m:
                     current_table = m.group(1).lower()
 
-                m = re.search(r"Summary\s*:\s+[\d.]+/[\d.]+/([\d.]+)", line)
+                # "Summary  :   min/mean/max =   3.163 /  1246.529 /  3081.143"
+                m = re.search(r"Summary\s*:.*?([\d.]+)\s*/\s*[\d.]+\s*/\s*([\d.]+)", line)
                 if m and current_table:
-                    metrics[f"{current_table}_max_bw"] = float(m.group(1))
+                    summaries += 1
+                    if current_table == "latency":
+                        metrics["latency"] = float(m.group(1))   # the smallest
+                    else:
+                        metrics[f"{current_table}_max_bw"] = float(m.group(2))
+
+                # com closes its last table with a line of "#"
+                if summaries and line.startswith("########"):
                     status = "COMPLETED"
 
         if status == "COMPLETED":
@@ -48,4 +57,12 @@ class ComParser(BenchmarkParser):
         return ParseResult(status=f"ERROR({status})")
 
     def metric_units(self) -> dict[str, str]:
-        return {"unidir_bw": "MB/s", "bidir_bw": "MB/s"}
+        return {
+            "unidir_bw": "MB/s",
+            "bidir_bw": "MB/s",
+            "unidirectional_max_bw": "MB/s",
+            "unidirasync_max_bw": "MB/s",
+            "bidirectional_max_bw": "MB/s",
+            "bidirasync_max_bw": "MB/s",
+            "latency": "us",
+        }

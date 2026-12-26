@@ -6,7 +6,25 @@
 #
 # Some common routines that Cbench job scripts use to help deal
 # with where stdout and stderr output is captured
+#
+# cbench_run_cmd returns the command's own exit status. The first one that is
+# not 0 is kept in CBENCH_RUN_RC, and common_footer.in ends the job with it.
+CBENCH_RUN_RC=0
 cbench_run_cmd()
+{
+	local rc
+	cbench_launch "$@"
+	rc=$?
+	if [ $rc -ne 0 ]; then
+		cbench_echo "Cbench joblaunch exit status: $rc"
+		[ "$CBENCH_RUN_RC" -ne 0 ] || CBENCH_RUN_RC=$rc
+	fi
+	return $rc
+}
+
+# run a command with its output going where the job wants it (cbench_run_cmd's
+# work; PIPESTATUS[0] is the command's status, not that of a tee after it)
+cbench_launch()
 {
 	local cmd=$@
 
@@ -27,28 +45,28 @@ cbench_run_cmd()
 		# unless TEE_FILE is defined
 		if [ "$CBENCH_RUN_TYPE" == "BATCH" -a -z "$TEE_FILE" ]; then
 		    $cmd < $STDIN_FILE
-			return
+			return ${PIPESTATUS[0]}
 		elif [ "$CBENCH_RUN_TYPE" == "BATCH" -a -n "$TEE_FILE" ]; then
 		    $cmd < $STDIN_FILE | tee $TEE_FILE
-			return
+			return ${PIPESTATUS[0]}
 		fi
 
 		# the interactive mode case with echoing of the output requested
 		if [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a "$CBENCH_ECHO_OUTPUT" == "YES" -a -z "$TEE_FILE" ]; then
 		    $cmd < $STDIN_FILE 2>&1 | tee -a $STDOUT_FILE 
-			return
+			return ${PIPESTATUS[0]}
 		elif [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a "$CBENCH_ECHO_OUTPUT" == "YES" -a -n "$TEE_FILE" ]; then
 		    $cmd < $STDIN_FILE 2>&1 | tee $TEE_FILE | tee -a $STDOUT_FILE 
-			return
+			return ${PIPESTATUS[0]}
 		fi
 
 		# the simple interactive mode case with just catching the output to file
 		if [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a -z "$CBENCH_ECHO_OUTPUT" -a -z "$TEE_FILE"  ]; then
 		    $cmd < $STDIN_FILE >> $STDOUT_FILE 2>&1
-			return
+			return ${PIPESTATUS[0]}
 		elif [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a -z "$CBENCH_ECHO_OUTPUT" -a -n "$TEE_FILE" ]; then
 		    $cmd < $STDIN_FILE 2>&1 | tee $TEE_FILE >> $STDOUT_FILE
-			return
+			return ${PIPESTATUS[0]}
 		fi
 	else
 		# echo out the command-line we'll exec for posterity
@@ -57,30 +75,33 @@ cbench_run_cmd()
 		# the simple batch mode case, we don't worry about catching any output
 		if [ "$CBENCH_RUN_TYPE" == "BATCH" -a -z "$TEE_FILE" ]; then
 		    $cmd
-			return
+			return ${PIPESTATUS[0]}
 		elif [ "$CBENCH_RUN_TYPE" == "BATCH" -a -n "$TEE_FILE" ]; then
 		    $cmd | tee $TEE_FILE
-			return
+			return ${PIPESTATUS[0]}
 		fi
 
 		# the interactive mode case with echoing of the output requested
 		if [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a "$CBENCH_ECHO_OUTPUT" == "YES" -a -z "$TEE_FILE" ]; then
 		    $cmd 2>&1 | tee -a $STDOUT_FILE 
-			return
+			return ${PIPESTATUS[0]}
 		elif [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a "$CBENCH_ECHO_OUTPUT" == "YES" -a -n "$TEE_FILE" ]; then
 		    $cmd 2>&1 | tee $TEE_FILE | tee -a $STDOUT_FILE 
-			return
+			return ${PIPESTATUS[0]}
 		fi
 
 		# the simple interactive mode case with just catching the output to file
 		if [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a -z "$CBENCH_ECHO_OUTPUT" -a -z "$TEE_FILE"  ]; then
 		    $cmd >> $STDOUT_FILE 2>&1
-			return
+			return ${PIPESTATUS[0]}
 		elif [ "$CBENCH_RUN_TYPE" == "INTERACTIVE" -a -z "$CBENCH_ECHO_OUTPUT" -a -n "$TEE_FILE"  ]; then
 		    $cmd 2>&1 | tee $TEE_FILE >> $STDOUT_FILE
-			return
+			return ${PIPESTATUS[0]}
 		fi
 	fi
+	# no case above matched, so nothing ran
+	echo "CBENCH NOTICE: cannot run a job with CBENCH_RUN_TYPE='$CBENCH_RUN_TYPE' CBENCH_ECHO_OUTPUT='$CBENCH_ECHO_OUTPUT'" >&2
+	return 1
 }
 
 cbench_echo()

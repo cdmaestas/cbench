@@ -20,7 +20,52 @@ _BENCHMARK_MAP = {
 }
 
 _BENCH_START_RE = re.compile(r"#\s+Benchmarking\s+(\w+)")
+_LISTED_RE = re.compile(r"^#\s+(\w+)\s*$")
+_ROW_RE = re.compile(r"^\s*(\d+)\s+\S")
 _DATA_RE = re.compile(r"^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)")
+
+
+def _unfinished(lines: list[str]) -> str:
+    """Why the run is not complete, or "" if it is.
+
+    IMB 3.1 prints no closing line. But it lists the benchmarks it will run, and
+    gives each the same message sizes, so a table that stops early falls short of
+    the others, or of the maximum in the header (printed only without -msglen).
+    """
+    listed: list[str] = []
+    listing = False
+    tables: list[dict] = []
+    max_size = 0
+    for line in lines:
+        m = _BENCH_START_RE.search(line)
+        if m:
+            listing = False
+            tables.append({"name": m.group(1), "rows": 0, "sized": False, "last": 0})
+        elif "List of Benchmarks to run" in line:
+            listing = True
+        elif listing and (m := _LISTED_RE.match(line)):
+            listed.append(m.group(1))
+        elif m := re.search(r"Maximum message length in bytes:\s+(\d+)", line):
+            max_size = int(m.group(1))
+        elif m := re.search(r"Benchmark (\w+) invalid for 1 process", line):
+            listed = [name for name in listed if name != m.group(1)]
+        elif tables and "#bytes" in line:
+            tables[-1]["sized"] = True   # Barrier has no message sizes
+        elif tables and (m := _ROW_RE.match(line)):
+            # also a size that IMB skipped: "4194304 out-of-mem.; needed X= ..."
+            tables[-1]["rows"] += 1
+            tables[-1]["last"] = int(m.group(1))
+
+    ran = {t["name"] for t in tables if t["rows"]}
+    missing = [name for name in listed if name not in ran]
+    if missing:
+        return f"no results for {', '.join(missing)}"
+    sized = [t for t in tables if t["sized"]]
+    max_size = max([max_size, *(t["last"] for t in sized)])
+    for t in sized:
+        if t["last"] < max_size:
+            return f"{t['name']} stopped at {t['last']} of {max_size} bytes"
+    return ""
 
 
 class ImbParser(BenchmarkParser):
@@ -84,6 +129,8 @@ class ImbParser(BenchmarkParser):
         metrics.update(min_lat)
         metrics.update({k: v for k, v in peak_bw.items() if v > 0})
 
+        if status == "COMPLETED" and (why := _unfinished(stdout.splitlines())):
+            return ParseResult(status="ERROR(INCOMPLETE)", status_detail=why)
         if status == "COMPLETED":
             return ParseResult(status="PASSED", metrics=metrics)
         if status == "STARTED":

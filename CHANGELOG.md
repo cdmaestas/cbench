@@ -278,6 +278,18 @@ numbers. (Each is described under *Changed*.)
   `FAILED`, but memtester prints `FAILURE`. A memtester that was killed now counts as
   `memtester_incomplete`, and one that could not start (memlock limit) as the new
   `memtester_error`. Re-check nodes accepted on earlier results.
+- **Linpack passed with `gflops=0` on HPL 2.x output.** The parser waited for the three checks
+  per result that HPL 1.x prints; HPL 2.x prints one. A run without a readable Gflops value is
+  now `ERROR(NO RESULT)`. **Parse earlier runs again**: the zeros are in stored averages and trends.
+- **Good `com` runs were `ERROR(STARTED)`, and `rm-failed --force` deleted them.** The spaces in
+  com's summary line are now read. The latency test reports `latency` (the smallest, in us).
+- **OSU, IMB and HPCC output that was cut off passed**, with whatever had been measured by then
+  (13.7 MB/s for a 1557 MB/s link). It is now `ERROR(INCOMPLETE)`, and for OSU and IMB
+  `status_detail` says where it stopped. OSU has to reach 4 MiB, as in the Perl parser.
+- **A job whose benchmark crashed ended with exit status 0**, so `start-jobs`, `cbench watch` and
+  the batch system showed it as finished. Job scripts now end with the benchmark's status (the
+  first one that is not 0), and print it. **Copy `cbench_functions` to `$CBENCHTEST` again and
+  re-run `gen-jobs`**; existing job scripts still end with 0.
 - **`nodehwtest`: `npb`, `xhpl2`, `nodeperf`, `fpck`, `ctcs_memtst` and `ibport` reported no
   problem when they had not run**, or on some CPUs only. Each now has an `<name>_incomplete`
   flag, also when the test wrote nothing at all (`xhpl2` without `mpirun`), and such a node is

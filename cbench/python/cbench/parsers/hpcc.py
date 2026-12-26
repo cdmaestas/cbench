@@ -40,6 +40,9 @@ class HpccParser(BenchmarkParser):
 
             if "Begin of Summary section" in line:
                 found_end = True
+                status = "INCOMPLETE"
+
+            if "End of Summary section" in line:
                 status = "COMPLETED"
 
             if not found_end:

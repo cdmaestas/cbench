@@ -10,3 +10,7 @@ elapsed_secs=$((end_epoch - begin_epoch))
 cbench_echo "Cbench end timestamp: $end_time"
 cbench_echo "Cbench elapsed seconds: $elapsed_secs"
 
+# end with the benchmark's exit status (cbench_run_cmd), so that the scheduler,
+# start-jobs and the heartbeat file don't show a crashed job as finished
+exit ${CBENCH_RUN_RC:-0}
+

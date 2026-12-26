@@ -45,7 +45,11 @@ sync
 CMD="$bonnie $opts -y s"
 for _ in $(seq 1 "$instances"); do
 	cbench_run_cmd $CMD &
+	pids="$pids $!"
 done
 
-wait
+# each instance ran in a subshell, so its exit status has to be collected here
+for pid in $pids; do
+	wait $pid || CBENCH_RUN_RC=$?
+done
 sync

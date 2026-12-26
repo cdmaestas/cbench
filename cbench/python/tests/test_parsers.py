@@ -140,6 +140,7 @@ PTRANS_GBs=8.3
 StarSTREAM_Triad=15.2
 MPIRandomAccess_GUPs=0.001
 StarFFT_Gflops=4.2
+End of Summary section.
 """
 
 def test_hpcc_passed():
@@ -211,6 +212,7 @@ OSU MPI Latency Test
 0               0.52
 4               0.60
 65536           10.3
+4194304         420.5
 """
 
 def test_osu_bandwidth():

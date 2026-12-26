@@ -344,7 +344,8 @@ cbench watch --testset io-default --ident run1 --follow   # redraw every 10 s un
 - **running:** elapsed time and when the file was last updated.
 - **stale:** still marked running, but no update for 3 heartbeat intervals. It was probably
   killed with SIGKILL, or its node died. `--stale-after SECONDS` changes the window.
-- **finished / failed:** the exit code the job recorded.
+- **finished / failed:** the exit code the job recorded: 0, or the first nonzero one of its benchmark
+  commands. A job generated before 2.1.0 records 0 even if its benchmark crashed.
 - **not started:** no heartbeat file yet.
 
 `--follow` exits when nothing is running or waiting to start: 0 when no job failed or went
