@@ -25,6 +25,7 @@ class Xhpl2HwTest(HwTest):
         pending_gflops: float | None = None
         results_found = 0
         results_ok = 0
+        started = finished = 0
 
         i = 0
         while i < len(clean):
@@ -32,6 +33,11 @@ class Xhpl2HwTest(HwTest):
 
             if "Memory allocation failed" in line:
                 fail = 1
+            if re.match(r"====> \d+ppn", line):
+                started += 1
+            # HPL's last lines: "Finished      1 tests with the following results:"
+            if re.search(r"Finished\s+\d+\s+tests", line):
+                finished += 1
 
             if re.search(r"T/V\s+N\s+NB", line):
                 in_result = True
@@ -62,7 +68,9 @@ class Xhpl2HwTest(HwTest):
         if results_found > 0 and results_found != results_ok:
             fail = 1
 
+        incomplete = finished < max(started, 1) or (results_found == 0 and not fail)
         return {
             f"{n}_gflops": max_gflops,
             f"{n}_fail": fail,
+            f"{n}_incomplete": int(incomplete),
         }

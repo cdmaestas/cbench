@@ -16,4 +16,7 @@ class IbportHwTest(HwTest):
                     result[f"{n}_fail"] = 0
                 elif "FAILED" in line:
                     result[f"{n}_fail"] = 1
+        # With --iterations, the module only says it is skipping after the first one.
+        if result or not any("already run once" in line for line in lines):
+            result[f"{n}_incomplete"] = int(not result)
         return result

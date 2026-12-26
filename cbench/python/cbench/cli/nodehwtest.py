@@ -71,6 +71,8 @@ def _parse_run_file(path: Path) -> tuple[dict[str, list[float]], dict[str, str],
     in_header = True
     linegrab = False
     buf: list[str] = []
+    silent: list[str] = []  # modules that wrote nothing before the next mark
+    waiting = ""  # the module whose first line of output is still to come
     current_module = ""
     timed_module = ""  # the module that was starting at the last timestamp
     last_elapsed = 0.0
@@ -86,13 +88,17 @@ def _parse_run_file(path: Path) -> tuple[dict[str, list[float]], dict[str, str],
                 linegrab = False
                 buf = []
 
+            if waiting and "TIMESTAMP" not in line:
+                silent.append(waiting)
+                waiting = ""
+
             if "ITERATION" in line:
                 pass  # iteration markers just delimit runs
 
             elif "MODULE" in line:
                 m = re.search(r"MODULE\s+(\S+)", line)
                 if m:
-                    current_module = m.group(1)
+                    current_module = waiting = m.group(1)
 
             elif "TIMESTAMP" in line:
                 m = re.search(r"elapsed=([\d.]+)\s+min", line)
@@ -112,11 +118,23 @@ def _parse_run_file(path: Path) -> tuple[dict[str, list[float]], dict[str, str],
         else:
             if not linegrab:
                 linegrab = True
+                waiting = ""
             buf.append(line)
 
     # flush last section
     if linegrab and buf:
         _dispatch(current_module, buf, numeric, strings)
+    if waiting:
+        silent.append(waiting)
+
+    # Say so for a test that has a flag for not finishing. Not when every test was
+    # silent, as in a --dryrun: such a file has no measurements, which is its own error.
+    if strings or numeric.keys() - _DURATION_METRICS:
+        for module in silent:
+            hw = get_hw_test(module)
+            flag = f"{module}_incomplete"
+            if hw is not None and hw.parse([]).get(flag):
+                numeric.setdefault(flag, []).append(1.0)
 
     return numeric, strings, elapsed_times
 
@@ -664,13 +682,12 @@ def parse_cmd(
             characterize = True  # switch to characterize mode silently
 
     # -- flag outliers --
+    outliers: list[tuple[str, str, float, float, float, float | None, float, int]] = []
     if not no_errors and targets:
         console.print(
             "\n[bold red]Nodes with tests exceeding two standard deviations (95%), "
             "or differing where all target nodes agreed:[/bold red]"
         )
-        outliers: list[tuple[str, str, float, float, float, float | None, float, int]] = []
-
         for node in sorted(nodehash):
             for k, vals in sorted(nodehash[node].items()):
                 if not vals or k not in targets:
@@ -716,6 +733,15 @@ def parse_cmd(
                 for n, k, a, g, d, p, s, cnt in outliers
             ]
             console.print(json.dumps(rows, indent=2))
+
+    # A baseline cannot show a problem that it has too, or that it has no value for,
+    # such as a flag added since it was saved.
+    if not no_errors:
+        shown = {(node, k) for node, k, *_ in outliers}
+        for node in sorted(nodehash):
+            for status, k in _flag_problems(nodehash[node]):
+                if (node, k) not in shown:
+                    console.print(f"[red]{node}: {k} {status}[/red]")
 
     # -- iteration analysis --
     if iteration_analyze and node_iterations:

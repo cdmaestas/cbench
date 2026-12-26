@@ -1,7 +1,6 @@
 """hw_test parser: ctcs_memtst — CTCS memory test."""
 
-import re
-from cbench.hw_tests import HwTest
+from cbench.hw_tests import HwTest, per_cpu_runs
 
 
 class CtcsMemtstHwTest(HwTest):
@@ -9,45 +8,11 @@ class CtcsMemtstHwTest(HwTest):
     test_class = "memory"
 
     def parse(self, lines: list[str]) -> dict:
-        n = self.name
-        fail = 0
-        incomplete = 0
-        fail_tmp = 0
-        incomplete_tmp = 0
-        testrun = 0
-        testpass = 0
-        thisproc = 0
-        totproc = 0
-
-        for line in lines:
-            m = re.search(r"====> process (\d+)/(\d+) begin", line)
-            if m:
-                thisproc = int(m.group(1))
-                totproc = int(m.group(2))
-                continue
-
-            m = re.search(r"====> process (\d+)/(\d+) end", line)
-            if m:
-                thisproc = int(m.group(1))
-                totproc = int(m.group(2))
-                if thisproc == totproc and thisproc != 0:
-                    if testrun != testpass:
-                        incomplete_tmp += 1
-                        testrun = testpass = 0
-                    fail = max(fail, fail_tmp)
-                    incomplete = max(incomplete, incomplete_tmp)
-                    fail_tmp = 0
-                    incomplete_tmp = 0
-                continue
-
-            if "Ceiling" in line:
-                testrun += 1
-            elif "OK." in line:
-                testpass += 1
-            elif "Failure" in line:
-                fail_tmp += 1
-
+        runs = per_cpu_runs(lines)
+        fail = max((sum("Failure" in ln for cpu in run for ln in cpu) for run in runs), default=0)
+        # memtst prints "OK." last, and only if every pattern passed.
+        finished = bool(runs) and all(any("OK." in ln for ln in cpu) for run in runs for cpu in run)
         return {
-            f"{n}_fail": fail,
-            f"{n}_incomplete": incomplete,
+            f"{self.name}_fail": fail,
+            f"{self.name}_incomplete": int(not finished),
         }

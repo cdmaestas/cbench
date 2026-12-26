@@ -278,6 +278,14 @@ numbers. (Each is described under *Changed*.)
   `FAILED`, but memtester prints `FAILURE`. A memtester that was killed now counts as
   `memtester_incomplete`, and one that could not start (memlock limit) as the new
   `memtester_error`. Re-check nodes accepted on earlier results.
+- **`nodehwtest`: `npb`, `xhpl2`, `nodeperf`, `fpck`, `ctcs_memtst` and `ibport` reported no
+  problem when they had not run**, or on some CPUs only. Each now has an `<name>_incomplete`
+  flag, also when the test wrote nothing at all (`xhpl2` without `mpirun`), and such a node is
+  stored as `ERROR(INCOMPLETE)`. `parse` prints every pass/fail flag that is set and that the
+  baseline cannot show, such as one that all baseline nodes had. **Parse and store earlier runs
+  again.**
+- `nodehwtest`: every good `nodeperf` run set `nodeperf_error`, because its closing line is
+  "Number of errors found=0".
 - **`nodehwtest parse --load-targets` never checked a metric that was identical on every
   baseline node**, which includes every pass/fail flag and the CPU count. Any change above
   0.1% is now flagged; its Delta% shows `n/a` (`null` in JSON) because there is no spread
