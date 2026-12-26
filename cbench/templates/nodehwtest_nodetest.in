@@ -10,3 +10,4 @@ PREAMBLE_HERE
 # priveleges. See the cluster.def file parameters $run_as_root
 # and $run_as_root_cmd for how to control this behavior.
 COMMAND_HERE
+CBENCH_RUN_RC=$?

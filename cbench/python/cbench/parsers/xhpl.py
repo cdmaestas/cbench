@@ -11,7 +11,7 @@ class XhplParser(BenchmarkParser):
     """Parses HP Linpack (xhpl / xhpl2) output.
 
     Extracts the maximum Gflops result across all test blocks that fully passed
-    residual checks — matching the logic in perllib/output_parse/xhpl.pm.
+    residual checks: three "PASSED" lines per block in HPL 1.x, one in HPL 2.x.
     """
 
     names = ["xhpl", "xhpl2"]
@@ -32,13 +32,11 @@ class XhplParser(BenchmarkParser):
         lines = stdout.splitlines()
 
         status = "NOTSTARTED"
-        max_gflops = 0.0
         total_time = 0.0
         total_tests = None
         passed_tests = None
         in_result_block = False
-        pending_gflops: float | None = None
-        pass_checks = 0
+        blocks: list[dict] = []   # one per result line: gflops, and its checks
 
         i = 0
         while i < len(lines):
@@ -59,8 +57,6 @@ class XhplParser(BenchmarkParser):
             # Start of a result block
             if re.search(r"T/V\s+N\s+NB", line):
                 in_result_block = True
-                pending_gflops = None
-                pass_checks = 0
                 i += 1
                 continue
 
@@ -76,16 +72,15 @@ class XhplParser(BenchmarkParser):
                     else:
                         gflops = mantissa
                     total_time += time_val
-                    pending_gflops = gflops
+                    blocks.append({"gflops": gflops, "passed": False, "failed": False})
                     in_result_block = False
                     i += 1
                     continue
 
             # PASSED/FAILED checks follow the result line
-            if pending_gflops is not None and "PASSED" in line:
-                pass_checks += 1
-                if pass_checks == 3 and pending_gflops > max_gflops:
-                    max_gflops = pending_gflops
+            if blocks:
+                blocks[-1]["passed"] |= "PASSED" in line
+                blocks[-1]["failed"] |= "FAILED" in line
 
             # End-of-run summary
             m = self._FINISHED_RE.search(line)
@@ -99,8 +94,15 @@ class XhplParser(BenchmarkParser):
 
             i += 1
 
+        max_gflops = max(
+            (b["gflops"] for b in blocks if b["passed"] and not b["failed"]), default=0.0)
+
         # Determine final status
         if status == "FINISHED" and total_tests is not None and total_tests == passed_tests:
+            # "0 of 0 tests passed", or a result this parser cannot read, is not a pass
+            if max_gflops <= 0:
+                return ParseResult(status="ERROR(NO RESULT)",
+                                   status_detail=f"{total_tests} tests, but no Gflops value was found")
             return ParseResult(
                 status="PASSED",
                 metrics={"gflops": max_gflops, "runtime": total_time / 60},

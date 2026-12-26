@@ -14,11 +14,15 @@ class OsuParser(BenchmarkParser):
     the smallest message size. Mirrors perllib/output_parse/osu.pm, which
     reported the 0-byte latency; OSU 7.x starts its latency table at 1 byte,
     so the smallest size measured is used (0 bytes on older OSU).
+
+    OSU prints no closing line, so a run is complete when it has reached the
+    last message size, as in osu.pm.
     """
 
     names = ["osu"]
     alias_spec = r"osubw|osubibw|osumsgrate"
 
+    _LAST_SIZE = 4194304   # the default of osu_bw, osu_bibw, osu_latency and osu_mbw_mr
     _TEST_RE = re.compile(r"OSU MPI\s+(.*?)\s+Test", re.IGNORECASE)
     _DATA_RE = re.compile(r"^\s*(\d+)\s+([\d.]+)\s*$")
     _MSGRATE_RE = re.compile(r"^\s*(\d+)\s+\S+\s+[-]?([\d.]+)")
@@ -27,6 +31,7 @@ class OsuParser(BenchmarkParser):
         status = "NOTSTARTED"
         metric = "unidir_bw"
         max_val = 0.0
+        last_size = -1
         small_lat: tuple[int, float] | None = None   # (smallest message size, latency)
 
         for line in stdout.splitlines():
@@ -54,19 +59,22 @@ class OsuParser(BenchmarkParser):
                 if metric == "latency" and (small_lat is None or msg_size < small_lat[0]):
                     small_lat = (msg_size, val)
                 max_val = max(max_val, val)
-                status = "COMPLETED"
+                last_size = msg_size
                 continue
 
             m = self._MSGRATE_RE.match(line)
             if m:
                 val = float(m.group(2))
                 max_val = max(max_val, val)
-                status = "COMPLETED"
+                last_size = int(m.group(1))
 
-        if status == "COMPLETED":
+        if status == "STARTED" and last_size >= self._LAST_SIZE:
             reported = small_lat[1] if (metric == "latency" and small_lat) else max_val
             return ParseResult(status="PASSED", metrics={metric: reported})
 
+        if last_size >= 0:
+            return ParseResult(status="ERROR(INCOMPLETE)",
+                               status_detail=f"stopped at {last_size} of {self._LAST_SIZE} bytes")
         return ParseResult(status=f"ERROR({status})")
 
     def metric_units(self) -> dict[str, str]:
