@@ -159,7 +159,11 @@ class ResultsDB:
         until: str | None = None,
         limit: int = 1000,
     ) -> list[dict]:
-        """Return runs matching the given filters, with their metrics attached."""
+        """Return runs matching the given filters, with their metrics attached.
+
+        ``status`` is an exact match, except that ``ERROR`` matches every
+        ``ERROR(...)``.
+        """
         where: list[str] = []
         params: list = []
 
@@ -175,7 +179,9 @@ class ResultsDB:
         if ident:
             where.append("r.ident = ?")
             params.append(ident)
-        if status:
+        if status == "ERROR":
+            where.append("(r.status = 'ERROR' OR r.status GLOB 'ERROR(*')")
+        elif status:
             where.append("r.status = ?")
             params.append(status)
         if since:

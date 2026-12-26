@@ -382,7 +382,8 @@ def query_results(benchmark: str | None = None, testset: str | None = None,
                   cluster: str | None = None, since: str | None = None,
                   until: str | None = None, limit: int = 100,
                   cbenchtest: str | None = None) -> dict:
-    """Parsed results from the results database, newest first, with metrics."""
+    """Parsed results from the results database, newest first, with metrics.
+    status is an exact match, except that ERROR matches every ERROR(...)."""
     db = _cbenchtest(cbenchtest) / "cbench_results.db"
     if not db.is_file():
         raise ToolError(f"no results database at {db} (run parse_results first)")

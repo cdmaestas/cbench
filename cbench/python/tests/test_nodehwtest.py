@@ -614,3 +614,146 @@ def test_unfinished_run_is_an_error(tmp_path, end):
     result = _parse_real(tmp_path, "run1")
     assert result.exit_code == 1
     assert "n1.node_hw_test.run0001 did not finish" in result.output
+
+
+# ---------------------------------------------------------------------------
+# the status `parse --store` records
+# ---------------------------------------------------------------------------
+
+def _stored(cbenchtest, **filters):
+    from cbench.db import ResultsDB
+
+    rows = ResultsDB(cbenchtest / "cbench_results.db").query(testset="nodehwtest", **filters)
+    return {r["jobname"]: r for r in rows}
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "status", "detail"),
+    [
+        ("healthy", "", "", "PASSED", ""),
+        ("killed", "", "", "ERROR(INCOMPLETE)", "memtester_incomplete"),
+        ("refused", "", "", "ERROR(RUNTIME)", "memtester_error"),
+        ("healthy", "Solid Bits          : ok", "Solid Bits          : FAILURE: 0x5a != 0x5b at offset 0x01f3a2c0.",
+         "ERROR(FAILED VERIFICATION)", "memtester_fail"),
+        ("healthy", f"{MARK} FINISHED", f"{MARK} TERMINATED by SIGINT",
+         "ERROR(INCOMPLETE)", "n1.node_hw_test.run0001 did not finish"),
+    ],
+    ids=["healthy", "killed", "refused", "bad-memory", "unfinished"],
+)
+def test_store_status_is_the_nodes_own(tmp_path, name, old, new, status, detail):
+    _real_run(tmp_path, "run1", "n1", name, old, new)
+    _parse_real(tmp_path, "run1", "--store")
+    row = _stored(tmp_path)["n1"]
+    assert (row["status"], row["status_detail"]) == (status, detail)
+    assert row["metrics"]["cpuinfo_num"]["value"] == 4
+
+
+def test_store_replaces_the_row_of_a_node_that_became_unreadable(tmp_path):
+    for node in ("n1", "n2"):
+        _real_run(tmp_path, "run1", node, "healthy")
+    _parse_real(tmp_path, "run1", "--store")
+    assert _stored(tmp_path)["n2"]["status"] == "PASSED"
+
+    _real_run(tmp_path, "run1", "n2", "healthy").write_text("")
+    result = _parse_real(tmp_path, "run1", "--store")
+    assert "1 of them stored as ERROR" in result.output
+    rows = _stored(tmp_path)
+    assert rows["n1"]["status"] == "PASSED"
+    assert rows["n2"]["status"] == "ERROR(NO RESULTS)"
+    assert rows["n2"]["metrics"] == {}
+    assert list(_stored(tmp_path, status="ERROR")) == ["n2"]
+
+
+def test_store_one_bad_run_of_several_is_not_passed(tmp_path):
+    bad = _real_run(tmp_path, "run1", "n1", "killed")
+    bad.rename(bad.with_name("n1.node_hw_test.run0002"))
+    _real_run(tmp_path, "run1", "n1", "healthy")
+    _parse_real(tmp_path, "run1", "--store", "--lastnruns", "2")
+    assert _stored(tmp_path)["n1"]["status"] == "ERROR(INCOMPLETE)"
+
+
+def test_store_with_class_keeps_a_failure_outside_it(tmp_path):
+    _real_run(tmp_path, "run1", "n1", "killed")
+    _parse_real(tmp_path, "run1", "--store", "--class", "cpu")
+    row = _stored(tmp_path)["n1"]
+    assert "memtester_incomplete" not in row["metrics"]
+    assert (row["status"], row["status_detail"]) == ("ERROR(INCOMPLETE)", "memtester_incomplete")
+
+
+@pytest.mark.parametrize(
+    ("module", "output", "status"),
+    [
+        ("streams", "Validation FAILED", "ERROR(FAILED VERIFICATION)"),
+        ("ibport", "RESULT: FAILED", "ERROR(FAILED VERIFICATION)"),
+        ("xhpl", "FAILED", "ERROR(FAILED VERIFICATION)"),
+        ("xhpl2", "Memory allocation failed", "ERROR(FAILED VERIFICATION)"),
+        ("hpcc", "", "ERROR(FAILED VERIFICATION)"),
+        ("mpqc", "====> water", "ERROR(FAILED VERIFICATION)"),
+        ("stress_cpu", "", "ERROR(FAILED VERIFICATION)"),
+        ("stress_disk", "", "ERROR(FAILED VERIFICATION)"),
+        ("topspin", "HCA Firmware Check FAIL", "ERROR(FAILED VERIFICATION)"),
+        ("fpck", "====> process 1/1 begin\nFAIL\n====> process 1/1 end", "ERROR(FAILED VERIFICATION)"),
+        ("ctcs_memtst", "====> process 1/1 begin\nFailure\n====> process 1/1 end",
+         "ERROR(FAILED VERIFICATION)"),
+        ("ctcs_memtst", "====> process 1/1 begin\nCeiling\n====> process 1/1 end", "ERROR(INCOMPLETE)"),
+        ("npb", "Verification = UNSUCCESSFUL", "ERROR(FAILED VERIFICATION)"),
+        ("nodeperf", "error: cannot run", "ERROR(RUNTIME)"),
+        ("omdiag", "====> chassis fans\nResult : Failed", "ERROR(FAILED VERIFICATION)"),
+        ("omdiag", "could not locate the omdiag binary", "ERROR(RUNTIME)"),
+        ("omdiag", "Error! Invalid XSL path", "ERROR(RUNTIME)"),
+        ("omdiag", "====> chassis fans\nkilled by alarm", "ERROR(INCOMPLETE)"),
+        # not a flag: a benchmark number, and a run that passed
+        ("cpuinfo", "bogomips : 4000.00", "PASSED"),
+        ("stress_cpu", "stress: info: [1] successful run completed in 5s", "PASSED"),
+        ("npb", "Verification = SUCCESSFUL", "PASSED"),
+    ],
+)
+def test_every_parsers_flags_set_the_status(module, output, status):
+    from cbench.cli.nodehwtest import _dispatch, _flag_problems, _node_status
+
+    numeric: dict = {}
+    _dispatch(module, output.split("\n"), numeric, {})
+    assert _node_status(_flag_problems(numeric))[0] == status
+
+
+def test_status_is_the_worst_problem_and_the_detail_names_them_all():
+    from cbench.cli.nodehwtest import _flag_problems, _node_status
+
+    problems = _flag_problems({"a_incomplete": [1.0], "b_error": [1.0], "c_fail": [0.0, 1.0], "d_fail": [0.0]})
+    assert _node_status(problems) == ("ERROR(FAILED VERIFICATION)", "a_incomplete; b_error; c_fail")
+
+
+def test_consumers_show_a_failed_node_as_failed(tmp_path):
+    from click.testing import CliRunner
+
+    from cbench import mcp_tools
+    from cbench.cli.main import cli
+
+    _real_run(tmp_path, "run1", "n1", "healthy")
+    _real_run(tmp_path, "run1", "n2", "killed")
+    _parse_real(tmp_path, "run1", "--store")
+
+    def query(status):
+        out = CliRunner().invoke(
+            cli, ["query", "--status", status, "--output", "json", "--cbenchtest", str(tmp_path)])
+        return [r["jobname"] for r in json.loads(out.output)]
+
+    assert query("PASSED") == ["n1"]
+    assert query("ERROR") == query("ERROR(INCOMPLETE)") == ["n2"]
+    found = mcp_tools.query_results(status="ERROR", cbenchtest=str(tmp_path))
+    assert [r["jobname"] for r in found["results"]] == ["n2"]
+    by_status = mcp_tools.status(cbenchtest=str(tmp_path))["results_db"]["runs_by_status"]
+    assert by_status == {"PASSED": 1, "ERROR(INCOMPLETE)": 1}
+
+
+def test_dashboard_counts_and_filters_a_failed_node(tmp_path):
+    pytest.importorskip("flask")
+    from cbench.cli.serve import _make_flask_app
+
+    _real_run(tmp_path, "run1", "n1", "healthy")
+    _real_run(tmp_path, "run1", "n2", "killed")
+    _parse_real(tmp_path, "run1", "--store")
+    client = _make_flask_app(tmp_path / "cbench_results.db").test_client()
+    summary = client.get("/api/summary").get_json()
+    assert (summary["passed"], summary["failed"]) == (1, 1)
+    assert [r["jobname"] for r in client.get("/api/results?status=ERROR").get_json()] == ["n2"]

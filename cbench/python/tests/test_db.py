@@ -50,6 +50,13 @@ def test_filter_by_status(db):
     assert len(rows) == 1
 
 
+def test_filter_by_error_matches_every_error(db):
+    for i, status in enumerate(("PASSED", "ERROR", "ERROR(STARTED)", "ERROR(FIO)", "FILTER_ERROR", "NOTICE")):
+        db.store(_make_result(status=status, jobname=f"job{i}"))
+    assert {r["status"] for r in db.query(status="ERROR")} == {"ERROR", "ERROR(STARTED)", "ERROR(FIO)"}
+    assert [r["status"] for r in db.query(status="ERROR(FIO)")] == ["ERROR(FIO)"]
+
+
 def test_export_json(db):
     import json
     db.store(_make_result())

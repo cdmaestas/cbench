@@ -264,6 +264,13 @@ numbers. (Each is described under *Changed*.)
   `CBENCH MARK:`, which nothing writes. It now reads the real marker, and a run file with no
   measurements, or from a run that did not finish, is an error (exit 1) that names the file. **Parse earlier runs again, and save
   new baselines.**
+- **`nodehwtest parse --store` recorded every node as `PASSED`**, even one with bad memory, a
+  killed test or an unfinished run. The status now comes from the node's own pass/fail metrics
+  and run files: `ERROR(FAILED VERIFICATION)`, `ERROR(RUNTIME)`, `ERROR(INCOMPLETE)` or
+  `ERROR(NO RESULTS)`, with the cause in `status_detail`. **Store earlier runs again** to correct
+  their rows.
+- **`query --status ERROR`, the dashboard's ERROR filter and the MCP `query_results` tool found
+  nothing**, because stored errors are `ERROR(<reason>)`. `ERROR` now matches all of them.
 - `nodehwtest parse` gave each module's running time to the wrong module when it was the last
   one in the run.
 - memtester 4.3.0 did not build with GCC 10 or later (EL9, Ubuntu 22.04).
