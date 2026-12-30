@@ -1,12 +1,23 @@
-"""hw_test parser: nodeperf — single-node DGEMM performance."""
+"""hw_test: nodeperf — single-node DGEMM performance."""
 
 import re
+
 from cbench.hw_tests import HwTest
 
 
 class NodeperfHwTest(HwTest):
     name = "nodeperf"
     test_class = "cpu"
+
+    def run(self, ctx) -> None:
+        binary = ctx.program("nodeperf2-nompi")
+        mb = ctx.usable_memory_mb(0.95)
+        options = ["-s", str(max(1, mb // 2))] if ctx.small else ["-i", "100", "-s", str(mb)]
+        for _ in range(1 if ctx.small else 2):
+            ctx.write("====> NORMAL nodeperf2-nompi\n")
+            # one process: the BLAS library's threads use the other cores
+            ctx.single([binary, *options], env={"OMP_NUM_THREADS": str(ctx.cores())})
+        ctx.write("====> endofnodeperf\n")
 
     def parse(self, lines: list[str]) -> dict:
         mflops = -10.0

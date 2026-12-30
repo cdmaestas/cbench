@@ -1,12 +1,27 @@
-"""hw_test parser: memtester — memory tester."""
+"""hw_test: memtester — memory tester."""
 
+import os
 import re
+import resource
+
+from cbench.hw_run import CannotRun, elapsed_line
 from cbench.hw_tests import HwTest
 
 
 class MemtesterHwTest(HwTest):
     name = "memtester"
     test_class = "memory"
+
+    def run(self, ctx) -> None:
+        binary = ctx.program("memtester", system=True)
+        mb = 64 if ctx.small and ctx.maxmem_mb is None else ctx.usable_memory_mb(0.95, per_cpu=True)
+        # memtester locks what it tests. Without the right to, it only prints errors.
+        limit = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+        if os.geteuid() != 0 and limit != resource.RLIM_INFINITY and mb * 1024 * 1024 > limit:
+            raise CannotRun(f"can lock only {limit // 1024} KB of the {mb} MB to test per CPU; "
+                            "raise the memlock limit (ulimit -l) or run as root")
+        with elapsed_line(ctx, "Memtester"):
+            ctx.per_cpu([binary, str(mb), "1"])
 
     def parse(self, lines: list[str]) -> dict:
         fail = 0

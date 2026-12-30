@@ -446,7 +446,11 @@ cbench nodehwtest gen-jobs --nodelist n[1-10] --ident run1
 
 # Submit one batch job per node (or run via pdsh)
 cbench nodehwtest start-jobs --ident run1 --nodebatch
-cbench nodehwtest start-jobs --ident run1 --remote
+cbench nodehwtest start-jobs --ident run1 --remote --remote-cbench /shared/venv/bin/cbench
+
+# Or run the tests on the node you are logged in to
+cbench nodehwtest run --ident run1 --match 'memtester|streams' --small
+cbench nodehwtest run --class . --list      # every test, with its class
 
 # Parse node_hw_test output files and report statistical outliers
 cbench nodehwtest parse --ident run1 --characterize --save-targets baseline
@@ -472,7 +476,20 @@ cannot show, because it has no value for that flag or its nodes had the same pro
 finish) or `NO RESULTS`. `status_detail` names every metric or file behind it. It covers all the
 tests that ran, also with `--class`. A baseline outlier does not change the status.
 
-The nodes need Perl with its `lib` module (`perl-lib` on EL9) to run `node_hw_test`.
+`run` is what `start-jobs` starts on every node, so the nodes need `cbench` (and Python 3.9+), either
+installed or on a shared filesystem: `--remote-cbench` says where. They no longer need Perl. Without
+`--class` or `--match`, it runs the `cpu`, `memory` and `disk` tests, among them two hours of CPU stress
+(`nodehwtest_stress_minutes`).
+
+- **Programs:** they come from `$CBENCHTEST/bin/hwtests`, then `$CBENCHTEST/bin`. `memtester`, `stress`,
+  `iozone`, `dmidecode` and `omdiag` are also taken from `PATH`.
+- **Problems:** a test whose program is missing, crashes or exits nonzero is stored as `ERROR(RUNTIME)`
+  (`<test>_run_error`). The other tests still run, and `run` exits 1.
+- **memtester** needs the right to lock the memory it tests: run as root or raise `ulimit -l`.
+- **Disk tests** use one writable directory per local disk (`nodehwtest_local_filesystems` in `cluster.yaml`
+  picks them) and at most 90% of its free space.
+- **Comparing with Perl:** `start-jobs --perl` runs the old `$CBENCHTEST/nodehwtest/node_hw_test`, which needs
+  Perl's `lib` module (`perl-lib` on EL9). Both write the same kind of file for `parse`.
 
 ### Sizing utilities
 

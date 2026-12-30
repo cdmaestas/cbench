@@ -1,12 +1,17 @@
-"""hw_test parser: psnap — packet snapping latency."""
+"""hw_test: psnap — packet snapping latency."""
 
 import re
+
 from cbench.hw_tests import HwTest
 
 
 class PsnapHwTest(HwTest):
     name = "psnap"
     test_class = "cpu"
+
+    def run(self, ctx) -> None:
+        launcher, env = ctx.mpirun(ctx.cores())
+        ctx.single([*launcher, ctx.program("psnap"), "-n", "10000" if ctx.small else "1000000"], env=env)
 
     def parse(self, lines: list[str]) -> dict:
         n = self.name

@@ -1,12 +1,19 @@
-"""hw_test parser: dmidecode — hardware/BIOS info from dmidecode output."""
+"""hw_test: dmidecode — hardware/BIOS info from dmidecode output."""
 
+import os
 import re
+
 from cbench.hw_tests import HwTest
 
 
 class DmidecodeHwTest(HwTest):
     name = "dmidecode"
-    test_class = "info"
+    test_class = "system"
+
+    def run(self, ctx) -> None:
+        if os.geteuid() != 0:
+            ctx.write("***Must be root to use dmidecode***\n")
+        ctx.single([ctx.program("dmidecode", system=True)])
 
     def parse(self, lines: list[str]) -> dict:
         data: dict = {}

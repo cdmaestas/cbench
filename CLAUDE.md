@@ -74,8 +74,14 @@ To add a new parser: create `parsers/mybench.py`, subclass `BenchmarkParser`, se
 ### 3. Parse filters (`parse_filters/`)
 Seven modules (openmpi, slurm, torque, mvapich, mpiexec, cray, misc) each expose a `FILTERS: dict[str, str]` mapping regex patterns to message templates (`$1`, `$2` for capture groups). `build_filter_set(names)` merges them; `apply_filters(filters, text)` scans line-by-line and returns matched error strings. Wired into `cbench parse` via `--customparse` or `parse_filter_include` in `cluster.yaml`. Filter hits turn a PASSED or NOTSTARTED parse into `FILTER_ERROR`. A parser's own `ERROR(...)` keeps its status, and the filter hits are appended to its `status_detail`, since they say why the job failed.
 
-### 4. hw_test parsers (`hw_tests/`)
-Used exclusively by `cbench nodehwtest parse`. Same auto-registration pattern as benchmark parsers but via `HwTest` base class with `name` and `test_class` class variables. Each `parse(lines: list[str])` returns `dict[str, float | str]`. The output file format uses `CBENCH MARK: MODULE <name>` delimiters — `cli/nodehwtest.py:_parse_run_file()` segments the file and dispatches to the right `HwTest`.
+### 4. Node hardware tests (`hw_tests/`, `hw_run.py`)
+One `HwTest` subclass per test, registered by `name` (same auto-registration pattern as benchmark parsers), with a `test_class` and two halves:
+- **`run(ctx)`** runs the test. `ctx` is `hw_run.HwRun`, which has the output (`write`, `error`), the node's cores/memory/local filesystems, and `per_cpu()`/`single()` to start programs (own process group, killed with their children on a timeout or signal). Raise `CannotRun` when the test can't start here. A class without `run` only has a parser (`numa_gpu`, `numa_mem`, which never ran in Perl either, and `fio`).
+- **`parse(lines)`** returns `dict[str, float | str]`.
+
+`cbench nodehwtest run` (`hw_run.run_tests`) is the port of Perl `tools/node_hw_test` and writes the same file: `=====<Cbench>==========> MODULE <name>` delimiters (`CBENCH_MARK`), ending in `FINISHED` or `TERMINATED by SIG…`. `cli/nodehwtest.py:_parse_run_file()` segments it and dispatches to the right `HwTest`. A problem is an `ERROR: <test>: …` line, which `_dispatch()` turns into `<test>_run_error` → `ERROR(RUNTIME)`; if the test never started (`did not run: `), its parser is skipped, since it would read no output as a failed test. `start-jobs` runs `cbench nodehwtest run` on the nodes (`--remote-cbench`), or the Perl driver with `--perl`.
+
+Differences from Perl, on purpose: a missing program doesn't end the run; Linpack/HPCC are sized from the node's MemTotal unless `cluster.yaml` sets `memory_per_node_mb`; disk tests cap their size at 90% of free space and know ext4/btrfs and LVM; `ibport` passes only if the port came up *and* went down; MPI binaries are run with the `mpirun` on `PATH` (no MPICH1 `-machine shmem`); `run_as_root` is gone (run the command as root).
 
 ### 5. Database (`db.py`)
 `ResultsDB` wraps SQLite with WAL mode and FK cascade deletes. Schema: `runs` table + `metrics` table (one row per metric per run). `store(ParseResult)` is idempotent-safe via `INSERT OR REPLACE` on a `UNIQUE` index of `(cluster, testset, ident, jobname, benchmark)` — re-parsing overwrites rather than duplicating. `deduplicate()` migrates pre-index databases. `trend(benchmark, metric)` returns per-ident averages ordered chronologically. The DB lives at `$CBENCHTEST/cbench_results.db`.
@@ -90,7 +96,7 @@ Six subgroups wired into `cli/main.py`:
   - **States:** running, stale, finished (rc 0), failed (rc), not started (no file), or `no heartbeat` (output but no file).
   - **Stale:** still marked running with no update for 3 intervals. The line ends with `, every Ns`; older lines fall back to `job_heartbeat_s`, and `--stale-after` overrides.
   - **`--follow [SECONDS]`:** redraws until nothing is running or not started, then exits 1 if any job failed or went stale.
-- `nodehwtest gen-jobs` / `start-jobs` / `parse` — single-node hw test workflow
+- `nodehwtest gen-jobs` / `start-jobs` / `run` / `parse` — single-node hw test workflow
 - `snb run` / `report` / `store` / `compare` — single-node benchmark suite
 - `build run` / `build all` / `build list` / `build check` / `build update` — benchmark builder framework
 - `serve` — Flask web dashboard (optional `cbench[web]` extra)
@@ -202,7 +208,7 @@ nodecheck facts **schema v2** adds per-node `cores` (distinct physical id/core i
 - Binary: `$CBENCHTEST/bin/gpfsperf-mpi`, else `/usr/lpp/mmfs/samples/perf/gpfsperf-mpi`. GPFS does NOT ship it prebuilt (checked on zimabg1, GPFS 5.x samples), so build it: the `gpfsperf` builder also runs `make gpfsperf-mpi MPCC=<mpicc> MPLIBS=` when mpicc exists. The makefile's `MPLIBS = -lmpich` is MPICH-only, and mpicc links its own MPI. `--extra mpi=no` skips it, `mpi=yes` requires it, and `mplibs=` overrides.
 - `GpfsperfParser` takes it via `alias_spec = gpfsperfmpi` and uses the same `Cbench gpfsperf:` start/end lines; `nprocesses` is job-level. A job with the end line but no result is `ERROR(NO RESULTS)`, e.g. when every `orterun` failed (seen on zimabg1/2 with firewalld blocking ORTE's daemons; fixture `tests/fixtures/io/gpfsperfmpi_orte_daemon_failure.txt`).
 
-**Per-node gpfsperf** (`templates/iogpfs_gpfsperfnode.in`, group `gpfs-node`, `_PER_NODE`). This isn't nodehwtest: that runs the Perl `node_hw_test` driver on all nodes at once.
+**Per-node gpfsperf** (`templates/iogpfs_gpfsperfnode.in`, group `gpfs-node`, `_PER_NODE`). This isn't nodehwtest: that runs the hardware tests on all nodes at once.
 - **Nodes:** gen-jobs writes one job per node, named `<bench>-<node>-<T>ppn-<T>`. The nodes come from `--nodelist`, else the facts' `hosts` (`NodeValues.hosts`). With neither, the jobs are skipped with a warning.
 - **Placement:** `_pin_to_node()` sets Slurm `-w <node>` and Torque `nodes=<node>`. The job runs gpfsperf directly when `hostname -s` is its node, else over `ssh -o BatchMode=yes`.
 - **One node at a time by default:**
@@ -276,6 +282,7 @@ Key Perl concepts that have Python equivalents:
 - `cluster.def` → `cluster.yaml` + `config.py`
 - `perllib/output_parse/*.pm` → `cbench/python/cbench/parsers/`
 - `perllib/parse_filter/*.pm` → `cbench/python/cbench/parse_filters/`
+- `tools/node_hw_test` → `hw_run.py` (`cbench nodehwtest run`)
 - `perllib/hw_test/*.pm` → `cbench/python/cbench/hw_tests/`
 - `cbench.pl:std_substitute()` → `templates.py:substitute()`
 - `cbench.pl:compute_N()` → `utils.py:compute_n()`

@@ -3,30 +3,34 @@
 Subcommands:
   gen-jobs    -- write nodelist file for a test identifier
   start-jobs  -- submit per-node batch scripts or run via pdsh
-  parse       -- parse node_hw_test output files and report outliers
+  run         -- run the tests on this node (what start-jobs starts on each one)
+  parse       -- parse the run files and report outliers
 """
 
 from __future__ import annotations
 
 import os
+import random
 import re
 import shlex
+import socket
 import statistics
 import subprocess
+import sys
 from pathlib import Path
 
 import click
 from rich.console import Console
 from rich.table import Table
 
-from cbench.config import load_config
+from cbench import hw_run
+from cbench.config import config_path, load_config
 from cbench.db import ParseResult as DBResult, ResultsDB
 from cbench.hw_tests import REGISTRY, get_hw_test
 
 console = Console()
 
-# What node_hw_test writes: $cbench_mark_prefix in cbench.pl.
-CBENCH_MARK = "=====<Cbench>==========>"
+CBENCH_MARK = hw_run.CBENCH_MARK
 
 # How long a test took, not how the node did. These come in steps of a second or
 # more, so the baseline nodes often agree exactly and a healthy node does not.
@@ -151,12 +155,20 @@ def _dispatch(
     hw = get_hw_test(module)
     if hw is None:
         return
+    errors = [ln for ln in buf if ln.startswith(f"ERROR: {module}: ")]
+    never_ran = any(hw_run.DID_NOT_RUN in ln for ln in errors)
+    if never_ran and all(ln in errors or not ln.strip() for ln in buf):
+        # Its parser would take the missing output for a failed test, or for zeros.
+        numeric.setdefault(f"{module}_run_error", []).append(1.0)
+        return
     try:
         data = hw.parse(buf)
     except Exception as exc:
         # A crashing parser is a bug, not messy input (parsers skip bad lines
         # themselves); dropping the module's results would hide it.
         raise AssertionError(f"hw_test parser '{module}' failed: {exc}") from exc
+    if errors:
+        data[f"{module}_run_error"] = 1
     for k, v in data.items():
         if isinstance(v, str):
             strings[k] = v
@@ -304,6 +316,118 @@ def gen_jobs(nodelist: str, ident: str | None, cbenchtest: str | None, config: s
 
 
 # ---------------------------------------------------------------------------
+# run
+# ---------------------------------------------------------------------------
+
+@nodehwtest_group.command("run")
+@click.option("--ident", default=None, help="Test identifier (default: <cluster>1)")
+@click.option("--class", "test_class", default=hw_run.DEFAULT_CLASS, show_default=True,
+              help="Run the tests whose class matches this regex")
+@click.option("--match", default=None, help="Run the tests whose name matches this regex, whatever their class")
+@click.option("--exclude", default=None, help="Don't run tests whose name matches this regex")
+@click.option("--iterations", type=click.IntRange(min=1), default=1, show_default=True)
+@click.option("--burnin", is_flag=True, help="Repeat the tests until stopped")
+@click.option("--random", "shuffle", is_flag=True, help="Run the tests in a random order")
+@click.option("--small", is_flag=True, help="Shorter and smaller runs, for the tests that have one")
+@click.option("--numcpus", type=click.IntRange(min=1), default=None, help="CPU cores to use (default: detected)")
+@click.option("--maxmem", type=click.IntRange(min=1), default=None, metavar="MB",
+              help="Memory to use (default: from what is free)")
+@click.option("--memory-util-factors", default=None, metavar="F1,F2",
+              help="Shares of memory for Linpack and HPCC (default: cluster.yaml memory_util_factors)")
+@click.option("--binident", default=None, help="Use the test programs in $CBENCHTEST/bin.<BINIDENT>")
+@click.option("--dump", is_flag=True, help="Write to stdout instead of a run file")
+@click.option("--list", "list_tests", is_flag=True, help="List the selected tests and exit")
+@click.option("--dry-run", is_flag=True, help="Write the run file without running the tests")
+@click.option("--quiet", is_flag=True, help="Print errors only")
+@click.option("--cbenchtest", default=None, envvar="CBENCHTEST")
+@click.option("--config", default=None)
+def run_cmd(
+    ident: str | None,
+    test_class: str,
+    match: str | None,
+    exclude: str | None,
+    iterations: int,
+    burnin: bool,
+    shuffle: bool,
+    small: bool,
+    numcpus: int | None,
+    maxmem: int | None,
+    memory_util_factors: str | None,
+    binident: str | None,
+    dump: bool,
+    list_tests: bool,
+    dry_run: bool,
+    quiet: bool,
+    cbenchtest: str | None,
+    config: str | None,
+) -> None:
+    """Run the hardware tests on this node.
+
+    Writes <host>.node_hw_test.run<NNNN> in $CBENCHTEST/nodehwtest/<ident>/ for
+    `parse` to read. A test that can't run here is recorded as an error and the others
+    still run. Exits 1 if any test had a problem.
+    """
+    for option, pattern in (("--class", test_class), ("--match", match), ("--exclude", exclude)):
+        try:
+            re.compile(pattern or "")
+        except re.error as e:
+            raise click.UsageError(f"{option}: {pattern!r} is not a valid regex: {e}") from e
+    tests = hw_run.select_tests(match, exclude, test_class)
+    if not tests:
+        raise click.UsageError("No hardware test matches. `--class . --list` shows them all.")
+    if list_tests:
+        for name in tests:
+            click.echo(f"{name:<12} {REGISTRY[name].test_class}")
+        return
+
+    cfg = load_config(config)
+    if memory_util_factors:
+        try:
+            cfg.memory_util_factors = [float(f) for f in memory_util_factors.split(",")]
+        except ValueError as e:
+            raise click.UsageError(f"--memory-util-factors: {e}") from e
+        if not all(0 < f <= 1 for f in cfg.memory_util_factors):
+            raise click.UsageError("--memory-util-factors must be above 0 and at most 1")
+    if binident and not re.fullmatch(r"[A-Za-z0-9_.\-]+", binident):
+        raise click.UsageError(f"--binident: {binident!r} is not a plain name")
+    cbenchtest = cbenchtest or "."
+    ident_dir = _ident_path(cbenchtest, ident or f"{cfg.cluster_name}1")
+
+    selection = [f"Test Match: {match}" if match else f"Test Classes Run: {test_class}"]
+    selection += [f"Test Exclude: {exclude}"] if exclude else []
+    selection += ["DRY RUN"] if dry_run else []
+    selection += ["BURN IN MODE"] if burnin else []
+    selection += ["SMALL MODE"] if small else []
+
+    def say(message: str) -> None:
+        click.echo(message, err=True)
+
+    path: Path | None = None
+    number = 1
+    if dump:
+        out = sys.stdout
+    else:
+        out, path, number = hw_run.open_run_file(ident_dir, socket.gethostname())
+    try:
+        ctx = hw_run.HwRun(
+            out, cfg, cbenchtest, testbin=f"bin.{binident}" if binident else "bin", small=small,
+            numcpus=numcpus, maxmem_mb=maxmem, echo=say,
+        )
+        status = hw_run.run_tests(
+            ctx, tests, run_id=number, selection=selection, iterations=None if burnin else iterations,
+            shuffle=random.shuffle if shuffle else None, dry_run=dry_run,
+            progress=(lambda _msg: None) if quiet else say,
+        )
+    finally:
+        if path:
+            out.close()
+    if path and not quiet:
+        say(f"Wrote {path}")
+    if status:
+        sys.exit(status)
+
+
+# ---------------------------------------------------------------------------
 # start-jobs
 # ---------------------------------------------------------------------------
 
@@ -317,7 +441,15 @@ def gen_jobs(nodelist: str, ident: str | None, cbenchtest: str | None, config: s
 @click.option("--match", default=None, help="Only run modules matching this regex")
 @click.option("--exclude", default=None, help="Exclude modules matching this regex")
 @click.option("--class", "test_class", default=None, help="Run only tests of this class")
-@click.option("--preamble", default=None, help="Shell command to run before node_hw_test")
+@click.option("--iterations", type=click.IntRange(min=1), default=None, help="Number of test iterations")
+@click.option("--small", is_flag=True, help="Shorter and smaller runs, for the tests that have one")
+@click.option("--maxmem", type=click.IntRange(min=1), default=None, metavar="MB",
+              help="Memory to use on each node (default: from what is free)")
+@click.option("--preamble", default=None, help="Shell command to run before the tests")
+@click.option("--remote-cbench", default="cbench", show_default=True,
+              help="Path to the cbench binary on the nodes")
+@click.option("--perl", is_flag=True,
+              help="Run the old Perl $CBENCHTEST/nodehwtest/node_hw_test instead (to compare)")
 @click.option("--background", is_flag=True, help="Run remote execution in background")
 @click.option("--ignore-nodes", default=None, help="Pdsh-style list of nodes to exclude")
 @click.option("--cbenchtest", default=None, envvar="CBENCHTEST")
@@ -334,7 +466,12 @@ def start_jobs(
     match: str | None,
     exclude: str | None,
     test_class: str | None,
+    iterations: int | None,
+    small: bool,
+    maxmem: int | None,
     preamble: str | None,
+    remote_cbench: str,
+    perl: bool,
     background: bool,
     ignore_nodes: str | None,
     cbenchtest: str | None,
@@ -347,7 +484,8 @@ def start_jobs(
         raise click.UsageError("One of --remote, --batch, or --nodebatch is required.")
 
     cfg = load_config(config)
-    cbenchtest = cbenchtest or os.environ.get("CBENCHTEST", ".")
+    # the nodes start in another directory
+    cbenchtest = os.path.abspath(cbenchtest or os.environ.get("CBENCHTEST", "."))
     cbenchome = cbenchome or os.environ.get("CBENCHOME", ".")
     if ident is None:
         ident = f"{cfg.cluster_name}1"
@@ -376,17 +514,21 @@ def start_jobs(
 
     console.print(f"Starting nodehwtest jobs for identifier '{ident}' on {len(nodes)} nodes")
 
-    node_hw_test_parts = [
-        shlex.quote(f"{cbenchtest}/nodehwtest/node_hw_test"),
-        "--ident", shlex.quote(ident),
-    ]
-    if match:
-        node_hw_test_parts += ["--match", shlex.quote(match)]
-    if exclude:
-        node_hw_test_parts += ["--exclude", shlex.quote(exclude)]
-    if test_class:
-        node_hw_test_parts += ["--class", shlex.quote(test_class)]
-    node_hw_test_cmd = " ".join(node_hw_test_parts)
+    if perl:
+        argv = [f"{cbenchtest}/nodehwtest/node_hw_test"]
+    else:
+        argv = [remote_cbench, "nodehwtest", "run"]
+        cluster_yaml = config_path(config)
+        if cluster_yaml:
+            argv += ["--config", os.path.abspath(cluster_yaml)]
+    argv += ["--ident", ident]
+    for option, value in (("--match", match), ("--exclude", exclude), ("--class", test_class),
+                          ("--iterations", iterations), ("--maxmem", maxmem)):
+        if value:
+            argv += [option, str(value)]
+    if small:
+        argv.append("--small")
+    node_hw_test_cmd = " ".join(shlex.quote(a) for a in argv)
 
     if preamble:
         # preamble is user-supplied shell code; quote the hw_test invocation
@@ -435,7 +577,8 @@ def start_jobs(
             f"export CBENCHOME={shlex.quote(cbenchome)}; "
             f"export CBENCHTEST={shlex.quote(cbenchtest)};"
         )
-        argv = ["pdsh", "-w", ",".join(sorted(nodes)), f"{env_prefix} {node_hw_test_cmd}"]
+        # -S: without it pdsh exits 0 whatever happened on the nodes
+        argv = ["pdsh", "-S", "-w", ",".join(sorted(nodes)), f"{env_prefix} {node_hw_test_cmd}"]
         if dry_run:
             console.print(f"[dim]Would run: {' '.join(shlex.quote(a) for a in argv)}[/dim]")
         else:

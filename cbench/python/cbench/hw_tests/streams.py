@@ -1,12 +1,23 @@
-"""hw_test parser: streams — STREAM memory bandwidth benchmark."""
+"""hw_test: streams — STREAM memory bandwidth benchmark."""
 
+import os
 import re
+
 from cbench.hw_tests import HwTest
 
 
 class StreamsHwTest(HwTest):
     name = "streams"
     test_class = "memory"
+
+    def run(self, ctx) -> None:
+        binaries = ctx.programs("stream-*")
+        if ctx.small:
+            binaries = [b for b in binaries if "stream-big-" in b] or binaries[:1]
+        for binary in binaries:
+            ctx.write(f"====> {os.path.basename(binary)}\n")
+            ctx.single([binary], env={"OMP_NUM_THREADS": str(ctx.cores())})
+        ctx.write("====> endofstreams\n")
 
     def parse(self, lines: list[str]) -> dict:
         copy = scale = add = triad = 0.0

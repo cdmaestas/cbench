@@ -1,12 +1,20 @@
-"""hw_test parser: stream2 — STREAM2 memory bandwidth benchmark."""
+"""hw_test: stream2 — STREAM2 memory bandwidth benchmark."""
 
+import os
 import re
+
 from cbench.hw_tests import HwTest
 
 
 class Stream2HwTest(HwTest):
     name = "stream2"
     test_class = "memory"
+
+    def run(self, ctx) -> None:
+        for binary in ctx.programs("stream2-*"):
+            ctx.write(f"====> {os.path.basename(binary)}\n")
+            ctx.single([binary])
+        ctx.write("====> endofstreams\n")
 
     def parse(self, lines: list[str]) -> dict:
         fill_vals: list[float] = []

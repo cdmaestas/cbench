@@ -1,4 +1,4 @@
-"""hw_test parser: fpck — floating point check."""
+"""hw_test: fpck — floating point check."""
 
 import re
 
@@ -8,6 +8,12 @@ from cbench.hw_tests import HwTest, per_cpu_runs
 class FpckHwTest(HwTest):
     name = "fpck"
     test_class = "cpu"
+
+    def run(self, ctx) -> None:
+        binary = ctx.program("fpck")
+        mb = ctx.usable_memory_mb(per_cpu=True)
+        for _ in range(2):
+            ctx.per_cpu([binary, "-c", str(mb)])
 
     def parse(self, lines: list[str]) -> dict:
         runs = per_cpu_runs(lines)

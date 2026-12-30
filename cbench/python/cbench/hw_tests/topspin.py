@@ -1,14 +1,36 @@
-"""hw_test parser: topspin — InfiniBand HCA diagnostics."""
+"""hw_test: topspin — InfiniBand HCA diagnostics."""
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
+
+from cbench.hw_run import CannotRun
 from cbench.hw_tests import HwTest
 
 
 class TopspinHwTest(HwTest):
     name = "topspin"
     test_class = "topspin"
+
+    def run(self, ctx) -> None:
+        root = "/usr/local/topspin"
+        if not os.path.isdir(root):
+            raise CannotRun(f"{root} not found")
+        ctx.write("====> vstat\n")
+        ctx.single([f"{root}/bin/vstat"])
+        ctx.write("====> hca_self_test\n")
+        ctx.single([f"{root}/sbin/hca_self_test"], env={"PATH": f"{os.environ.get('PATH', '')}:/sbin"})
+        with tempfile.NamedTemporaryFile("w", prefix="cbench_topspin_") as params:
+            params.write("SMP_EAGERSIZE=32000\nSMP_RENDEZVOUS=0\n")
+            params.flush()
+            for _ in range(4):
+                ctx.write("====> pci_loopback\n")
+                ctx.single([f"{root}/mpi/mpich/bin/mpirun_ssh", "-paramfile", params.name, "-np", "2",
+                            ctx.hostname, ctx.hostname, f"{root}/mpi/mpich/bin/mpi_bandwidth", "10", "4000000"])
+                ctx.sleep(1)
+        ctx.write("====> endoftopspin\n")
 
     def parse(self, lines: list[str]) -> dict:
         n = self.name

@@ -70,8 +70,25 @@ numbers. (Each is described under *Changed*.)
   EL8/EL9 saw them as unsigned), and DEBs are signed too; see the README.
 - Python 3.9 or newer, as before. RHEL 8 (Python 3.6) cannot install either build.
 
+**Node hardware tests.**
+- **`nodehwtest start-jobs` runs `cbench` on the nodes instead of the Perl `node_hw_test`.** They need
+  Cbench installed or on a shared filesystem (`--remote-cbench PATH`). `--perl` still runs the old script.
+- A test whose program is missing or fails now gives the node `ERROR(RUNTIME)`. Select the tests you have
+  built with `--match`, `--exclude` or `--class`.
+
 
 ### Added
+- **`cbench nodehwtest run`: the node hardware tests without Perl.** It runs the tests on the node it is
+  started on and writes the same run file as `node_hw_test`, so `parse` and saved baselines work with both.
+  - All 25 tests that ran in Perl are ported, with the same options (`--class`, `--match`, `--exclude`,
+    `--iterations`, `--burnin`, `--small`, `--maxmem`, `--numcpus`, ...) and a new `--list`.
+  - One missing or crashing program no longer ends the run. It is recorded, and the other tests run.
+  - `memtester`, `stress` and `iozone` can come from the distribution's packages.
+  - Disk tests no longer fill a small disk: they use at most 90% of its free space. They also find ext4,
+    btrfs and LVM filesystems now.
+  - Linpack and HPCC are sized from the node's own memory unless `cluster.yaml` sets `memory_per_node_mb`.
+  - `ibport` no longer passes a port that never came up.
+  - `start-jobs` gains `--small`, `--iterations`, `--maxmem`, `--remote-cbench` and `--perl`.
 - **`cbench mcp`: an MCP server** (stdio; optional `cbench[mcp]` extra, Python 3.10+) that lets an
   MCP client such as Claude drive cbench.
   - Read-only tools: `status`, `get_config`, `list_testsets`, `node_facts`, `watch_jobs`,
@@ -271,6 +288,10 @@ numbers. (Each is described under *Changed*.)
   their rows.
 - **`query --status ERROR`, the dashboard's ERROR filter and the MCP `query_results` tool found
   nothing**, because stored errors are `ERROR(<reason>)`. `ERROR` now matches all of them.
+- **`nodehwtest start-jobs --remote` reported success when the tests failed on the nodes.** pdsh is now
+  started with `-S`, so its exit status is the nodes'.
+- `nodehwtest --class` selected `dmidecode` and `matmult` by another class when parsing (`info`, `cpu`)
+  than when running (`system`, `memory`). It is the latter for both.
 - `nodehwtest parse` gave each module's running time to the wrong module when it was the last
   one in the run.
 - memtester 4.3.0 did not build with GCC 10 or later (EL9, Ubuntu 22.04).

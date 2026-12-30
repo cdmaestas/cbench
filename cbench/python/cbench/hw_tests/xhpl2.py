@@ -1,14 +1,19 @@
-"""hw_test parser: xhpl2 — single-node HP Linpack 2.0."""
+"""hw_test: xhpl2 — single-node HP Linpack 2.0."""
 
 from __future__ import annotations
 
 import re
+
+from cbench.hw_run import run_linpack
 from cbench.hw_tests import HwTest
 
 
 class Xhpl2HwTest(HwTest):
     name = "xhpl2"
     test_class = "cpu"
+
+    def run(self, ctx) -> None:
+        run_linpack(ctx, "xhpl2")
 
     _RESULT_RE = re.compile(
         r"^\S+\s+\d+\s+\d+\s+\d+\s+\d+\s+([\d.]+)\s+([\d.]+)(e\+(\d+))?"

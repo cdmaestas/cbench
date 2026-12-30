@@ -1,12 +1,26 @@
-"""hw_test parser: mpqc — Massively Parallel Quantum Chemistry."""
+"""hw_test: mpqc — Massively Parallel Quantum Chemistry."""
 
 import re
+
+from cbench.hw_run import CannotRun
 from cbench.hw_tests import HwTest
 
 
 class MpqcHwTest(HwTest):
     name = "mpqc"
     test_class = "apps"
+
+    def run(self, ctx) -> None:
+        root = ctx.bindir / "hwtests" / "mpqc"
+        decks = sorted((root / "input").glob("*.in"))
+        if not decks:
+            raise CannotRun(f"no input decks in {root}/input")
+        for deck in decks:
+            ctx.write(f"====> {deck.name}\n")
+            ctx.single([str(root / "bin/mpqcrun"), "--mpqc", str(root / "bin/mpqc"), "--threadgrp", "posix",
+                        "--nthreadperproc", str(ctx.logical_cpus()), "--verbose", str(deck)])
+            ctx.write("\n\n\n")
+            ctx.sleep(5)
 
     def parse(self, lines: list[str]) -> dict:
         n = self.name
