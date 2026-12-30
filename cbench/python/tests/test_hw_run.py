@@ -410,6 +410,42 @@ def test_a_signal_stops_the_run_and_its_programs(node, monkeypatch, signum):
     assert signal.getsignal(signum) is before
 
 
+@pytest.mark.parametrize("when", ["starting", "stopping"])
+def test_a_signal_while_programs_start_or_stop_loses_nothing(node, monkeypatch, when):
+    """It must neither leave a program running nor drop what the program printed."""
+    _install(node, "streams", monkeypatch)
+    sleep = "exec sleep 60" if when == "starting" else ""
+    node.program("bin/hwtests/stream-10m", f"echo partial; echo $$ > {node.root}/pid; {sleep}")
+
+    if when == "starting":
+        class Popen(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                for _ in range(200):
+                    if (node.root / "pid").exists() and (node.root / "pid").read_text().strip():
+                        break
+                    time.sleep(0.05)
+                os.kill(os.getpid(), signal.SIGINT)
+
+        monkeypatch.setattr(subprocess, "Popen", Popen)
+    else:
+        stop = HwRun._stop
+
+        def stop_with_signal(procs):
+            os.kill(os.getpid(), signal.SIGINT)
+            stop(procs)
+
+        monkeypatch.setattr(HwRun, "_stop", staticmethod(stop_with_signal))
+
+    status, text, _ = node.run("streams", "meminfo")
+    assert status == 128 + signal.SIGINT
+    assert "partial\n" in text
+    assert "TERMINATED by SIGINT" in text
+    assert "MODULE meminfo" not in text
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((node.root / "pid").read_text()), 0)
+
+
 def test_iterations_and_order(node):
     seen = []
     _, text, numeric = node.run("cpuinfo", "meminfo", iterations=3, shuffle=lambda order: order.reverse(),

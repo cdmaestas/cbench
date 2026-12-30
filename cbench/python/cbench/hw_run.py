@@ -87,6 +87,8 @@ class HwRun:
         self._echo = echo
         self._proc = proc
         self._sys_block = sys_block
+        self._hold_signals = False
+        self._held_signal: int | None = None
 
     # -- output -------------------------------------------------------------
 
@@ -103,6 +105,31 @@ class HwRun:
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
+
+    # -- signals ------------------------------------------------------------
+
+    def interrupt(self, signum: int) -> None:
+        """Stop the run: now, or once the programs are in hand if it is starting or
+        stopping them. In between, one could be left running and its output lost."""
+        if self._hold_signals:
+            self._held_signal = signum
+        else:
+            raise Interrupted(signum)
+
+    @contextmanager
+    def _signals_held(self, hold: bool) -> Iterator[None]:
+        """Hold signals back during the block, or with *hold* False let them through."""
+        def switch(value: bool) -> None:
+            self._hold_signals = value
+            if not value and self._held_signal is not None:
+                signum, self._held_signal = self._held_signal, None
+                raise Interrupted(signum)
+
+        try:
+            switch(hold)
+            yield
+        finally:
+            switch(not hold)
 
     # -- the node -----------------------------------------------------------
 
@@ -343,42 +370,44 @@ class HwRun:
 
         complete = False
         deadline = None if timeout is None else time.monotonic() + timeout
-        try:
-            for _ in range(copies):
-                proc = subprocess.Popen(
-                    argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    start_new_session=True, cwd=cwd, env={**os.environ, **(env or {})},
-                )
-                procs.append(proc)
-                chunks.append([])
-                readers.append(threading.Thread(target=read, args=(proc.stdout, chunks[-1]), daemon=True))
-                readers[-1].start()
-            for proc in procs:
-                proc.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
-            complete = True
-        except OSError as e:
-            raise CannotRun(f"cannot start {argv[0]}: {e.strerror}") from e
-        finally:
-            self._stop(procs)
-            outputs = []
-            for i, (reader, parts) in enumerate(zip(readers, chunks), start=1):
-                reader.join(_KILL_WAIT)
-                text = b"".join(parts).decode(errors="replace")
-                if text and not text.endswith("\n"):
-                    text += "\n"
-                outputs.append(text)
-                if marks:
-                    text = f"====> process {i}/{copies} begin\n{text}====> process {i}/{copies} end\n"
-                self.write(text)
-        if complete:
-            name = os.path.basename(argv[0])
-            for i, proc in enumerate(procs, start=1):
-                if proc.returncode:
-                    who = f"{name} (process {i} of {copies})" if marks else name
-                    how = (f"was killed by signal {-proc.returncode}" if proc.returncode < 0
-                           else f"exited with status {proc.returncode}")
-                    self.error(f"{who} {how}")
-        return outputs
+        with self._signals_held(True):
+            try:
+                for _ in range(copies):
+                    proc = subprocess.Popen(
+                        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        start_new_session=True, cwd=cwd, env={**os.environ, **(env or {})},
+                    )
+                    procs.append(proc)
+                    chunks.append([])
+                    readers.append(threading.Thread(target=read, args=(proc.stdout, chunks[-1]), daemon=True))
+                    readers[-1].start()
+                with self._signals_held(False):
+                    for proc in procs:
+                        proc.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
+                complete = True
+            except OSError as e:
+                raise CannotRun(f"cannot start {argv[0]}: {e.strerror}") from e
+            finally:
+                self._stop(procs)
+                outputs = []
+                for i, (reader, parts) in enumerate(zip(readers, chunks), start=1):
+                    reader.join(_KILL_WAIT)
+                    text = b"".join(parts).decode(errors="replace")
+                    if text and not text.endswith("\n"):
+                        text += "\n"
+                    outputs.append(text)
+                    if marks:
+                        text = f"====> process {i}/{copies} begin\n{text}====> process {i}/{copies} end\n"
+                    self.write(text)
+            if complete:
+                name = os.path.basename(argv[0])
+                for i, proc in enumerate(procs, start=1):
+                    if proc.returncode:
+                        who = f"{name} (process {i} of {copies})" if marks else name
+                        how = (f"was killed by signal {-proc.returncode}" if proc.returncode < 0
+                               else f"exited with status {proc.returncode}")
+                        self.error(f"{who} {how}")
+            return outputs
 
     @staticmethod
     def _stop(procs: list[subprocess.Popen]) -> None:
@@ -478,15 +507,15 @@ def open_run_file(ident_dir: Path, hostname: str) -> tuple[TextIO, Path, int]:
 
 
 @contextmanager
-def _signals_interrupt() -> Iterator[None]:
-    """Turn the first SIGINT/SIGTERM/SIGHUP into Interrupted, and ignore later ones
+def _signals_interrupt(ctx: HwRun) -> Iterator[None]:
+    """Stop the run on the first SIGINT/SIGTERM/SIGHUP, and ignore later ones
     so that they can't cut the clean-up short."""
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
     def handler(signum: int, _frame) -> None:
         for s in signals:
             signal.signal(s, signal.SIG_IGN)
-        raise Interrupted(signum)
+        ctx.interrupt(signum)
 
     previous = {s: signal.signal(s, handler) for s in signals}
     try:
@@ -524,7 +553,7 @@ def run_tests(
     status = 0
     end = "FINISHED"
     try:
-        with _signals_interrupt():
+        with _signals_interrupt(ctx):
             iteration = 0
             while iterations is None or iteration < iterations:
                 iteration += 1
