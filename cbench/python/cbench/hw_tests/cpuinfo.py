@@ -1,4 +1,4 @@
-"""hw_test parser: cpuinfo — /proc/cpuinfo summary."""
+"""hw_test: cpuinfo — /proc/cpuinfo summary."""
 
 from cbench.hw_tests import HwTest
 
@@ -6,6 +6,9 @@ from cbench.hw_tests import HwTest
 class CpuInfoHwTest(HwTest):
     name = "cpuinfo"
     test_class = "cpu"
+
+    def run(self, ctx) -> None:
+        ctx.write(ctx.read_proc("cpuinfo"))
 
     def parse(self, lines: list[str]) -> dict:
         numcpus = 0

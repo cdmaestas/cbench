@@ -27,6 +27,7 @@ def _run(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", _target_module(), *args],
         capture_output=True, text=True, timeout=60, check=False,
+        cwd=Path(__file__).parents[1],  # from the repository root, "cbench" is another directory
     )
 
 

@@ -1,14 +1,26 @@
-"""hw_test parser: cachebench — cache memory benchmark."""
+"""hw_test: cachebench — cache memory benchmark."""
 
 from __future__ import annotations
 
 import re
+
 from cbench.hw_tests import HwTest
 
 
 class CachebenchHwTest(HwTest):
     name = "cachebench"
     test_class = "cpu"
+
+    _KINDS = {"read": "-r", "write": "-w", "rmw": "-b", "memset": "-s", "memcpy": "-p"}
+
+    def run(self, ctx) -> None:
+        binary = ctx.program("cachebench")
+        for kind, flag in self._KINDS.items():
+            ctx.write(f"====> {kind}\n")
+            ctx.single([binary, flag, "-x1", "-m24", "-d5", "-e2"])
+            ctx.write("\n\n")
+            ctx.sleep(5)
+        ctx.write("====> endofcachebench\n")
 
     def parse(self, lines: list[str]) -> dict:
         n = self.name

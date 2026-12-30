@@ -1,12 +1,16 @@
-"""hw_test parser: meminfo — /proc/meminfo summary."""
+"""hw_test: meminfo — /proc/meminfo summary."""
 
 import re
+
 from cbench.hw_tests import HwTest
 
 
 class MemInfoHwTest(HwTest):
     name = "meminfo"
     test_class = "memory"
+
+    def run(self, ctx) -> None:
+        ctx.write(ctx.read_proc("meminfo"))
 
     def parse(self, lines: list[str]) -> dict:
         mem_total = 0

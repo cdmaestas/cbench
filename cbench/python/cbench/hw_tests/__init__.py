@@ -3,6 +3,7 @@
 Each module exposes an HwTest subclass with:
   - name: str                      (short name, e.g. "cpuinfo")
   - test_class: str                ("cpu", "memory", "disk", ...)
+  - run(ctx: cbench.hw_run.HwRun)  run the test, writing its output to ctx
   - parse(lines: list[str]) -> dict[str, float | str]
 """
 
@@ -22,6 +23,14 @@ class HwTest:
         super().__init_subclass__(**kwargs)
         if cls.name:
             REGISTRY[cls.name] = cls
+
+    @classmethod
+    def can_run(cls) -> bool:
+        """False for a test that only has a parser."""
+        return cls.run is not HwTest.run
+
+    def run(self, ctx) -> None:
+        raise NotImplementedError(f"{self.name} only has a parser")
 
     def parse(self, lines: list[str]) -> dict[str, float | str]:
         return {}

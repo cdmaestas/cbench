@@ -1,14 +1,29 @@
-"""hw_test parser: stride — stride memory access benchmark."""
+"""hw_test: stride — stride memory access benchmark."""
 
 from __future__ import annotations
 
+import os
 import re
+
+from cbench.hw_run import date, elapsed_line, numa_cases
 from cbench.hw_tests import HwTest
 
 
 class StrideHwTest(HwTest):
     name = "stride"
     test_class = "memory"
+
+    _PROGRAMS = ("strid3.Opt", "strid3c.Opt", "vecop.Opt", "vecopc.Opt",
+                 "cache.Opt", "cachec.Opt", "striddot.Opt", "cachedot.Opt")
+
+    def run(self, ctx) -> None:
+        binaries = ctx.available(self._PROGRAMS[:2] if ctx.small else self._PROGRAMS)
+        for place, prefix in numa_cases(ctx):
+            for binary in binaries:
+                name = os.path.basename(binary)
+                ctx.write(f"==testcase==> {place}_{name} at {date()}\n")
+                with elapsed_line(ctx, name):
+                    ctx.single([*prefix, binary])
 
     def _iter_testcases(self, lines: list[str]):
         """Yield (case_name, case_lines) for each ==testcase==> block."""

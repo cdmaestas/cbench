@@ -34,7 +34,8 @@ cbench/
 ├── parse_filters/      # Error-detection filters applied during cbench parse
 │   ├── __init__.py     # build_filter_set(), apply_filters()
 │   └── *.py            # openmpi, slurm, torque, mvapich, mpiexec, cray, misc
-├── hw_tests/           # 27 single-node hw_test parsers used by cbench nodehwtest
+├── hw_run.py           # runs the node hardware tests (cbench nodehwtest run)
+├── hw_tests/           # the node hardware tests: run() and parse() for each
 │   ├── __init__.py     # HwTest ABC + REGISTRY + get_hw_test()
 │   └── *.py            # cpuinfo, meminfo, streams, stream2, stress_cpu, stress_disk,
 │                       # iozone, hpcc, npb, xhpl, xhpl2, nodeperf, memtester, dmidecode,
@@ -48,7 +49,7 @@ cbench/
 └── cli/
     ├── main.py         # Top-level click group; gen-jobs | start-jobs | parse | query | make-skel | rm-failed
     ├── nodecheck.py    # cbench nodecheck: probe nodes, write nodefacts/<name>.json
-    ├── nodehwtest.py   # cbench nodehwtest: gen-jobs | start-jobs | parse
+    ├── nodehwtest.py   # cbench nodehwtest: gen-jobs | start-jobs | run | parse
     ├── utils_cmd.py    # cbench utils: run-sizes | find-pq | find-n | npb-procs
     ├── diag.py         # cbench diag: apply parse filters, aggregate error counts
     ├── snb.py          # cbench snb: run | report | store | compare (single-node benchmarks)
@@ -103,7 +104,7 @@ print(db.export_json(cluster="mycluster"))
 python -m pytest tests/ -v --cov=cbench --cov-report=term-missing --cov-fail-under=80
 ```
 
-500 tests covering config loading, all 34 MPI parsers, parse filters, 27 nodehwtest hw_test parsers, the SQLite store, template substitution, sizing utilities, diag, snb, build, rm-failed, and the web dashboard/Prometheus endpoints. CI enforces ≥80% coverage.
+500 tests covering config loading, all 34 MPI parsers, parse filters, the node hardware tests, the SQLite store, template substitution, sizing utilities, diag, snb, build, rm-failed, and the web dashboard/Prometheus endpoints. CI enforces ≥80% coverage.
 
 ## Linting and git hooks
 

@@ -1,12 +1,17 @@
-"""hw_test parser: xhpl — single-node HPL/Linpack."""
+"""hw_test: xhpl — single-node HPL/Linpack."""
 
 import re
+
+from cbench.hw_run import run_linpack
 from cbench.hw_tests import HwTest
 
 
 class XhplHwTest(HwTest):
     name = "xhpl"
     test_class = "cpu"
+
+    def run(self, ctx) -> None:
+        run_linpack(ctx, "xhpl")
 
     def parse(self, lines: list[str]) -> dict:
         fail = 0
